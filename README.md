@@ -16,53 +16,50 @@
    - Multiplicador de retenção de visualização (`watchCompletionPct` até `1.32×`) e bónus de repetição (`replayCount`).
    - Decaimento temporal exponencial ($\exp(-\Delta t / 35)$) para privilegiar mudanças recentes de comportamento.
 
-2. **Ingestão Multi-Canal do Instagram (Os 3 Métodos Mais Favoráveis na Web)**
-   Por políticas de privacidade da Meta, nenhuma API pública lista gostos privados de terceiros em Reels alheios. O **SinalReel** combina os **3 métodos legais e técnicos mais eficazes da web** para obter visibilidade completa sobre as interações dos amigos:
-   - **Canal 1 — Instagram Graph API OAuth 2.0 (`/api/auth/instagram/*` & `/api/instagram/reels`)**:
-     Liga a sua conta Instagram e sincroniza automaticamente os seus Reels, comentários de amigos, respostas em threads (`replies`) e classificação temática automática.
-   - **Canal 2 — Exportação Oficial de DMs e Atividade Meta (`messages/inbox/*/message_1.json`)**:
-     90% das partilhas de Reels entre amigos acontecem nas Mensagens Diretas (DMs). O parser nativo suporta o carregamento múltiplo de ficheiros `message_1.json` da exportação oficial da Meta (*Accounts Center > Download Your Information > JSON*), extraindo `share.link`, `share.share_text`, `reactions` e reparando automaticamente a codificação UTF-8 (*mojibake* Latin-1 da Meta). Também suporta `liked_posts.json`, `saved_posts.json` e `reels_comments.json`.
-   - **Canal 3 — Captura Rápida Web (`Smart Paste` & `Bookmarklet Extrator`)**:
-     Permite colar diretamente linhas com `@handle + link do Reel + descrição` ou executar o Bookmarklet JS diretamente em `instagram.com/direct/` para copiar os Reels partilhados na conversa para a área de transferência num clique.
+2. **Ligação Direta à Sessão do Browser (Sem Depender da API da Meta — Zero Dados de Teste)**
+   A aplicação **não contém dados de teste nem perfis de demonstração** — apenas são apresentados dados reais da conta que iniciou sessão no Instagram:
+   - **Método Principal A — Ponte Direta no Browser (`window.opener.postMessage` + `/api/v1/direct_v2/inbox/`)**:
+     Abre o `instagram.com` onde já tem sessão iniciada no seu navegador e executa o conector direto que lê os Reels partilhados, comentários, reações e gostos de todos os seus amigos diretamente da sessão autenticada do browser e transmite-os automaticamente para o **SinalReel**.
+   - **Método Principal B — Ligação Contínua de Sessão do Browser (`/api/instagram/web-session/connect` & `/sync`)**:
+     Conecta o cookie de sessão (`sessionid`) da sua sessão ativa no navegador através de um túnel seguro no servidor (`HttpOnly; Secure; SameSite=None; Partitioned`) para sincronizar continuamente `direct_v2/inbox` e `feed/reels_tray` sem necessitar de chaves da API de programador da Meta.
+   - **Método Complementar — Ficheiros JSON/CSV (`messages/inbox/*/message_1.json`) & OAuth Opcional**:
+     Permite também arrastar ficheiros `message_1.json` ou usar OAuth da Meta apenas como alternativa secundária opcional.
 
-3. **Análise Profunda por IA (Server-Side Gemini API)**
-   - Rota backend segura (`POST /api/analyze`) com schema JSON estruturado que gera sínteses executivas, hipóteses de pensamento, planos a 30–90 dias e deltas de crescimento temático.
+3. **Suposições Automáticas & Análise Profunda por IA (Server-Side Gemini API)**
+   - **Síntese Automática de Suposições**: Assim que um amigo real é sincronizado, o motor cruza os Reels partilhados, comentários verbais, gostos e retenção para gerar automaticamente suposições probabilísticas sobre o que essa pessoa está a pensar e a planear.
+   - **Análise Profunda com Contexto Pessoal (`POST /api/analyze`)**: Combina os sinais de Reels com a nota/contexto pessoal que sabe sobre cada amigo para gerar hipóteses calibradas em percentagem.
 
 4. **Funcionalidades Quality of Life (QoL)**
-   - **Paleta de Comandos Rápida (`Ctrl+K` / `Cmd+K`)**: Pesquisa instantânea de amigos, salto direto para perfis, execução de análise IA, filtros temporais (`7d`, `30d`, `90d`) e exportação CSV.
+   - **Paleta de Comandos Rápida (`Ctrl+K` / `Cmd+K`)**: Pesquisa instantânea de amigos reais, salto direto para perfis, execução de análise IA, filtros temporais (`7d`, `30d`, `90d`) e exportação CSV.
    - **Atalhos de Teclado Globais**: `Ctrl+K` (Comandos), `Alt+1` (Visão Geral), `Alt+2` (Amigos e Perfis), `Alt+3` (Sinais de Reels), `Esc` (Fechar janelas).
    - **Comparador de Afinidade Lado a Lado**: Compare dois amigos no painel *Amigos e Perfis* para calcular o **Índice de Sintonia (%)** e identificar sobreposições para viagens, projetos ou eventos conjuntos.
-   - **Simulador Rápido "What-If"**: Injete um sinal num perfil específico e observe a variação imediata nas barras de probabilidade.
-   - **Notas Pessoais & Memória Local (`localStorage`)**: Todas as notas por amigo, interações importadas e análises de IA ficam guardadas localmente entre sessões.
-   - **Auto-Categorização Inteligente & Exportação CSV / Dossier**: Deteção automática do tema ao escrever o título de um Reel, ordenação multi-coluna e cópia de resumo executivo num clique.
+   - **Notas Pessoais & Memória Local (`localStorage`)**: Todas as notas por amigo, interações reais sincronizadas e análises de IA ficam guardadas localmente entre sessões.
 
 ---
 
 ## Arquitetura & Stack Tecnológica
 
 - **Frontend**: React 19, TypeScript, Tailwind CSS v4, Lucide Icons, gráficos SVG vetoriais otimizados com `React.memo` e animações `transform`/`opacity` no compositor (`<= 180ms`).
-- **Backend**: Node.js + Express (`server.ts`), cookies de sessão assinados via HMAC-SHA256 (`SameSite=None; Secure; Partitioned` compatíveis com iframe), integração Instagram Graph API e Google GenAI SDK (`@google/genai`).
+- **Backend**: Node.js + Express (`server.ts`), sincronização direta da sessão Instagram Web (`/api/instagram/web-session/*`), cookies de sessão assinados via HMAC-SHA256 (`SameSite=None; Secure; Partitioned`) e Google GenAI SDK (`@google/genai`).
 - **Testes Unitários**: Node.js built-in test runner (`node:test` + `node:assert/strict`) executado via `tsx`.
 
 ```text
-├── server.ts                         # Servidor Express: OAuth Instagram, Graph API proxy e rota /api/analyze
+├── server.ts                         # Servidor Express: Sessão Web Instagram, OAuth opcional e rota /api/analyze
 ├── src/
-│   ├── App.tsx                       # Gestão de estado persistente, atalhos globais e layout principal
+│   ├── App.tsx                       # Estado real (zero dados demo), ponte postMessage e atalhos globais
 │   ├── components/
 │   │   ├── Charts.tsx                # Radar probabilístico, série temporal 4 semanas, matriz e heatmap
 │   │   ├── CommandPalette.tsx        # Paleta de comandos e pesquisa rápida (Ctrl+K)
-│   │   ├── ConnectModal.tsx          # Hub multi-canal: OAuth, DMs Meta (message_1.json) e Bookmarklet
-│   │   ├── FriendsView.tsx           # Dossier individual, Comparador de Afinidade, Notas e Simulador
-│   │   ├── OverviewView.tsx          # KPIs, gráficos principais e tabela ordenável por probabilidade
+│   │   ├── ConnectModal.tsx          # Ligação Direta à Sessão do Browser (Principal) + Importação + OAuth opcional
+│   │   ├── FriendsView.tsx           # Dossier individual, suposições automáticas, Comparador e Notas
+│   │   ├── OverviewView.tsx          # Ecrã de ligação inicial (sem dados de teste), KPIs, gráficos e tabela
 │   │   └── SignalsView.tsx           # Registo com auto-categorização, filtros, paginação e exportação CSV
-│   ├── data/
-│   │   └── seedData.ts               # Conjunto de dados realista de demonstração (6 perfis, 40 interações)
 │   ├── types/
 │   │   └── analytics.ts              # Contratos TypeScript do modelo probabilístico
 │   └── utils/
-│       ├── analyticsEngine.ts        # Motor matemático O(N), pesos, decaimento e exportadores CSV/Texto
+│       ├── analyticsEngine.ts        # Motor matemático O(N), suposições automáticas e exportadores CSV/Texto
 │       ├── analyticsEngine.test.ts   # Suite de testes unitários determinísticos
-│       └── instagramParser.ts        # Parser multi-formato (Meta DM JSON, Mojibake fix, CSV, Smart Paste)
+│       └── instagramParser.ts        # Parser de sessão Instagram Web (direct_v2/inbox, feed, DM JSON, CSV)
 ```
 
 ---

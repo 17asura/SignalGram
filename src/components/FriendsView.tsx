@@ -172,7 +172,11 @@ export function FriendsView({
         </div>
 
         <div className="divide-y divide-slate-100 max-h-[700px] overflow-y-auto">
-          {filteredList.length === 0 ? (
+          {friendAnalyses.length === 0 ? (
+            <p className="p-6 text-sm text-slate-500 text-center">
+              Nenhum amigo sincronizado ainda. Ligue a sua sessão do Instagram no browser.
+            </p>
+          ) : filteredList.length === 0 ? (
             <p className="p-6 text-sm text-slate-500 text-center">
               Nenhum perfil encontrado para "{searchQuery}".
             </p>

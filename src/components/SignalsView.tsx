@@ -39,6 +39,10 @@ export function SignalsView({
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
 
+  const activeFriendId = friends.some((f) => f.id === friendId)
+    ? friendId
+    : friends[0]?.id ?? '';
+
   const handleTitleChange = (val: string) => {
     setReelTitle(val);
     if (!categoryManuallySet && val.trim().length >= 4) {
@@ -68,9 +72,9 @@ export function SignalsView({
     setFormError(null);
     setFormSuccess(null);
 
-    const targetFriend = friends.find((f) => f.id === friendId);
+    const targetFriend = friends.find((f) => f.id === activeFriendId);
     if (!targetFriend) {
-      setFormError('Selecione um amigo válido.');
+      setFormError('Sincronize primeiro os seus amigos ligando a sessão do Instagram no browser.');
       return;
     }
     if (reelTitle.trim().length < 4) {
@@ -130,15 +134,19 @@ export function SignalsView({
             </label>
             <select
               id="new-friend"
-              value={friendId}
+              value={activeFriendId}
               onChange={(e) => setFriendId(e.target.value)}
               className="h-9 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600 transition-fast"
             >
-              {friends.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
+              {friends.length === 0 ? (
+                <option value="">Sem amigos sincronizados</option>
+              ) : (
+                friends.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))
+              )}
             </select>
           </div>
 

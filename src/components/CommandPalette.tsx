@@ -22,7 +22,7 @@ interface CommandPaletteProps {
   onSetTimeframe: (days: TimeframeDays) => void;
   onOpenConnect: () => void;
   onExportCsv: () => void;
-  onResetDemo: () => void;
+  onClearData: () => void;
 }
 
 export function CommandPalette({
@@ -35,7 +35,7 @@ export function CommandPalette({
   onSetTimeframe,
   onOpenConnect,
   onExportCsv,
-  onResetDemo,
+  onClearData,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
@@ -93,8 +93,8 @@ export function CommandPalette({
     },
     {
       id: 'open-connect',
-      label: 'Ligar Instagram / Importar DMs Meta (message_1.json) ou Bookmarklet Web',
-      keywords: 'instagram oauth importar json csv dms meta bookmarklet',
+      label: 'Ligar Sessão do Instagram no Browser (Sem API da Meta)',
+      keywords: 'instagram sessao browser sincronizar dms reels gostos comentarios',
       icon: Instagram,
       run: () => {
         onClose();
@@ -145,12 +145,12 @@ export function CommandPalette({
       },
     },
     {
-      id: 'reset-demo',
-      label: 'Repor Conjunto de Dados de Amostra Original',
-      keywords: 'repor reset demo amostra limpar',
+      id: 'clear-session-data',
+      label: 'Limpar Todos os Dados Sincronizados desta Sessão',
+      keywords: 'limpar apagar sessao dados',
       icon: RotateCcw,
       run: () => {
-        onResetDemo();
+        onClearData();
         onClose();
       },
     },

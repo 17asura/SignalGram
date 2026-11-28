@@ -118,12 +118,14 @@ export interface CircleDashboardAnalytics {
 export interface InstagramAccountStatus {
   configured: boolean;
   connected: boolean;
+  connectionMode?: 'browser_session' | 'oauth' | null;
   redirectUri: string;
   user?: {
     id: string;
     username: string;
     name?: string;
+    avatarUrl?: string;
     mediaCount?: number;
-    source: 'oauth' | 'demo';
+    source: 'browser_session' | 'oauth';
   };
 }

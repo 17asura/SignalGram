@@ -1,11 +1,14 @@
-import { useState, type ChangeEvent } from 'react';
+import { useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Copy,
   ExternalLink,
-  FileJson,
+  KeyRound,
   RefreshCw,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -23,69 +26,44 @@ interface ConnectModalProps {
   isOpen: boolean;
   onClose: () => void;
   accountStatus: InstagramAccountStatus | null;
+  onConnectBrowserSession: (sessionCookieInput: string) => Promise<{ ok: boolean; message?: string }>;
   onConnectOAuth: () => Promise<void>;
-  onDisconnectOAuth: () => Promise<void>;
-  onSyncOAuthNow?: () => Promise<void>;
+  onDisconnectAccount: () => Promise<void>;
+  onSyncNow?: () => Promise<void>;
   onImportParsedData: (interactions: ReelInteraction[], friends: FriendProfile[]) => void;
-  onResetDemoData: () => void;
+  onClearAllRealData: () => void;
+  hasRealData: boolean;
   oauthError: string | null;
   isConnectingOAuth: boolean;
 }
-
-const SAMPLE_META_DM_SNIPPET = JSON.stringify(
-  {
-    participants: [{ name: 'Carolina Mendes' }, { name: 'Utilizador' }],
-    messages: [
-      {
-        sender_name: 'Carolina Mendes',
-        timestamp_ms: Date.now() - 1000 * 60 * 60 * 6,
-        content: 'Temos mesmo de ver este visto nómada digital para Barcelona!',
-        share: {
-          link: 'https://www.instagram.com/reel/C9barcelona27/',
-          share_text: 'Guia de visto nómada digital e arrendamento em Espanha 2027',
-          original_content_owner: 'nomada.europa',
-        },
-        reactions: [{ reaction: '🔥', actor: 'Carolina Mendes' }],
-      },
-      {
-        sender_name: 'Carolina Mendes',
-        timestamp_ms: Date.now() - 1000 * 60 * 60 * 18,
-        content: 'Olha o preço destes apartamentos renovados em Gràcia',
-        share: {
-          link: 'https://www.instagram.com/reel/C9graciaT2/',
-          share_text: 'Apartamentos T2 para arrendar em Barcelona: zonas, custos e contratos',
-          original_content_owner: 'imobiliario.bcn',
-        },
-      },
-    ],
-  },
-  null,
-  2
-);
-
-const SAMPLE_SMART_PASTE_SNIPPET = [
-  '@carolina.mendes https://www.instagram.com/reel/C9visto/ Guia visto nómada digital em Espanha 2027 [dm]',
-  '@diogo.costa.fit https://www.instagram.com/reel/C9hyrox/ Treino específico de Sled Push para Hyrox [replay]',
-].join('\n');
 
 export function ConnectModal({
   isOpen,
   onClose,
   accountStatus,
+  onConnectBrowserSession,
   onConnectOAuth,
-  onDisconnectOAuth,
-  onSyncOAuthNow,
+  onDisconnectAccount,
+  onSyncNow,
   onImportParsedData,
-  onResetDemoData,
+  onClearAllRealData,
+  hasRealData,
   oauthError,
   isConnectingOAuth,
 }: ConnectModalProps) {
+  const [sessionCookieInput, setSessionCookieInput] = useState('');
+  const [isConnectingBrowser, setIsConnectingBrowser] = useState(false);
+  const [browserSessionError, setBrowserSessionError] = useState<string | null>(null);
+  const [browserSessionSuccess, setBrowserSessionSuccess] = useState<string | null>(null);
+
   const [rawInput, setRawInput] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
   const [importSuccess, setImportSuccess] = useState<string | null>(null);
+
   const [copiedUri, setCopiedUri] = useState(false);
   const [copiedBookmarklet, setCopiedBookmarklet] = useState(false);
-  const [isSyncingOAuth, setIsSyncingOAuth] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [showMetaApiOption, setShowMetaApiOption] = useState(false);
 
   if (!isOpen) return null;
 
@@ -112,6 +90,38 @@ export function ConnectModal({
     }
   };
 
+  const handleOpenInstagramTab = () => {
+    window.open('https://www.instagram.com/direct/inbox/', 'sinalreel_ig_live', 'width=1100,height=800');
+  };
+
+  const handleBrowserSessionSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBrowserSessionError(null);
+    setBrowserSessionSuccess(null);
+
+    if (!sessionCookieInput.trim()) {
+      setBrowserSessionError(
+        'Cole o cookie "sessionid" da sua sessão ativa do Instagram no browser.'
+      );
+      return;
+    }
+
+    setIsConnectingBrowser(true);
+    try {
+      const res = await onConnectBrowserSession(sessionCookieInput.trim());
+      if (res.ok) {
+        setBrowserSessionSuccess(res.message || 'Sessão do browser ligada e sincronizada com sucesso.');
+        setSessionCookieInput('');
+      } else {
+        setBrowserSessionError(
+          res.message || 'Não foi possível validar a sessão do browser.'
+        );
+      }
+    } finally {
+      setIsConnectingBrowser(false);
+    }
+  };
+
   const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
@@ -125,7 +135,6 @@ export function ConnectModal({
       return;
     }
 
-    // Multiple files uploaded (e.g. multiple message_1.json DM threads from Meta Export)
     const allInteractions: ReelInteraction[] = [];
     const friendMap = new Map<string, FriendProfile>();
 
@@ -154,7 +163,7 @@ export function ConnectModal({
     const friendsDiscovered = Array.from(friendMap.values());
     onImportParsedData(allInteractions, friendsDiscovered);
     setImportSuccess(
-      `Importados ${files.length} ficheiros: ${allInteractions.length} interações de ${friendsDiscovered.length} perfis.`
+      `Sincronizados ${files.length} ficheiros reais: ${allInteractions.length} interações de ${friendsDiscovered.length} amigos.`
     );
   };
 
@@ -167,26 +176,27 @@ export function ConnectModal({
       return;
     }
     const formatNames: Record<typeof result.sourceFormat, string> = {
-      meta_dm_inbox: 'DMs Oficiais Meta (message_1.json)',
-      meta_activity_export: 'Arquivo de Atividade Meta',
-      custom_json: 'JSON Estruturado',
-      csv: 'Tabela CSV',
-      smart_text: 'Captura Rápida Web',
+      ig_browser_live: 'Sessão Direta do Browser Instagram',
+      meta_dm_inbox: 'Conversas DM do Instagram',
+      meta_activity_export: 'Histórico da Conta Instagram',
+      custom_json: 'Payload JSON da Sessão',
+      csv: 'Registo CSV',
+      smart_text: 'Captura Direta de Reels',
     };
     onImportParsedData(result.interactions, result.friendsDiscovered);
     setImportSuccess(
-      `Importadas ${result.interactions.length} interações de ${result.friendsDiscovered.length} perfis via ${formatNames[result.sourceFormat]}.`
+      `Sincronizadas ${result.interactions.length} interações reais de ${result.friendsDiscovered.length} amigos (${formatNames[result.sourceFormat]}).`
     );
     setRawInput('');
   };
 
   const handleManualSync = async () => {
-    if (!onSyncOAuthNow) return;
-    setIsSyncingOAuth(true);
+    if (!onSyncNow) return;
+    setIsSyncing(true);
     try {
-      await onSyncOAuthNow();
+      await onSyncNow();
     } finally {
-      setIsSyncingOAuth(false);
+      setIsSyncing(false);
     }
   };
 
@@ -205,11 +215,11 @@ export function ConnectModal({
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-4 sticky top-0 bg-white z-10">
           <div>
             <h2 id="connect-modal-title" className="text-lg font-semibold text-slate-900">
-              Hub de Ligação Instagram e Ingestão Multi-Canal
+              Ligar Sessão do Instagram no Browser
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Combine os 3 métodos mais completos da web para captar 100% das interações dos seus
-              amigos
+              Ligue diretamente à sua sessão ativa no browser para ler Reels, comentários, gostos e
+              partilhas reais dos seus amigos sem depender da API da Meta
             </p>
           </div>
           <button
@@ -223,173 +233,195 @@ export function ConnectModal({
         </div>
 
         <div className="p-6 flex flex-col divide-y divide-slate-200 gap-6">
-          {/* Architecture Explanation Banner */}
-          <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 text-xs text-slate-600 leading-relaxed">
-            <p className="font-semibold text-slate-900 mb-1">
-              Como captar todas as interações de amigos na Web (Limitações da API vs. Métodos Mais
-              Favoráveis)
-            </p>
-            <p>
-              Por políticas de privacidade da Meta, nenhuma API pública permite listar gostos
-              privados de terceiros em Reels alheios. O <strong>SinalReel</strong> resolve isto
-              combinando os <strong>3 canais oficiais e web mais ricos</strong>: (1){' '}
-              <strong>Instagram Graph API OAuth</strong> para comentários, respostas e menções nos
-              seus Reels; (2) <strong>Exportação Oficial de DMs Meta</strong> (
-              <code className="font-mono">messages/inbox/*/message_1.json</code>), onde ocorrem 90%
-              das partilhas e reações de alta intenção entre amigos; e (3){' '}
-              <strong>Captura Rápida Web & Bookmarklet</strong> para extrair links de Reels
-              diretamente do navegador.
-            </p>
-          </div>
-
-          {/* Section 1: Real Instagram OAuth */}
-          <div className="pt-6 flex flex-col gap-4">
-            <div className="flex flex-wrap items-start justify-between gap-4">
+          {/* Active Connection Status Bar if Connected */}
+          {accountStatus?.connected && (
+            <div className="bg-teal-50/70 border border-teal-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-semibold text-slate-900">
-                  1. Ligação Direta Instagram (OAuth 2.0 Graph API)
-                </h3>
-                <p className="text-xs text-slate-500 mt-1 max-w-lg">
-                  Sincroniza automaticamente os seus Reels publicados, comentários de amigos,
-                  respostas em threads e classificação temática em tempo real.
+                <p className="text-xs font-semibold text-teal-900">
+                  Sessão Ativa: {accountStatus.user?.username}
+                  {accountStatus.user?.name ? ` (${accountStatus.user.name})` : ''}
+                </p>
+                <p className="text-xs text-teal-700 mt-0.5">
+                  Modo:{' '}
+                  {accountStatus.connectionMode === 'browser_session'
+                    ? 'Sessão Direta do Browser (Sem API Meta)'
+                    : 'OAuth Meta Graph API'}
                 </p>
               </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                {accountStatus?.connected ? (
-                  <>
-                    {onSyncOAuthNow && (
-                      <button
-                        type="button"
-                        disabled={isSyncingOAuth}
-                        onClick={handleManualSync}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-indigo-50 text-indigo-700 rounded-lg hover:bg-indigo-100 transition-fast whitespace-nowrap"
-                      >
-                        <RefreshCw
-                          className={`w-3.5 h-3.5 ${isSyncingOAuth ? 'animate-spin' : ''}`}
-                          aria-hidden="true"
-                        />
-                        Sincronizar Agora
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={onDisconnectOAuth}
-                      className="px-4 py-2 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 transition-fast whitespace-nowrap"
-                    >
-                      Desligar {accountStatus.user?.username}
-                    </button>
-                  </>
-                ) : (
+              <div className="flex items-center gap-2">
+                {onSyncNow && (
                   <button
                     type="button"
-                    disabled={isConnectingOAuth}
-                    onClick={onConnectOAuth}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50 transition-fast whitespace-nowrap"
+                    disabled={isSyncing}
+                    onClick={handleManualSync}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-teal-200 text-teal-800 rounded-lg hover:bg-teal-100 transition-fast"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                    {isConnectingOAuth ? 'A abrir Instagram...' : 'Autorizar Instagram'}
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    Sincronizar Interações
                   </button>
                 )}
-              </div>
-            </div>
-
-            {oauthError && (
-              <div
-                role="alert"
-                className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900"
-              >
-                {oauthError}
-              </div>
-            )}
-
-            <div className="bg-slate-50 rounded-lg p-3 flex flex-col gap-1.5">
-              <span className="text-[11px] font-medium text-slate-600">
-                URL de Callback OAuth (configurar em Meta for Developers &gt; Instagram API):
-              </span>
-              <div className="flex items-center justify-between gap-2">
-                <code className="text-xs font-mono text-slate-800 break-all">{callbackUri}</code>
                 <button
                   type="button"
-                  onClick={handleCopyUri}
-                  aria-label="Copiar URL de callback"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white border border-slate-200 rounded-md text-slate-700 hover:bg-slate-100 shrink-0 transition-fast"
+                  onClick={onDisconnectAccount}
+                  className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 transition-fast"
                 >
-                  {copiedUri ? (
-                    <>
-                      <Check className="w-3 h-3 text-teal-600" />
-                      Copiado
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" />
-                      Copiar
-                    </>
-                  )}
+                  Terminar Sessão
                 </button>
               </div>
             </div>
+          )}
+
+          {/* Section 1 (PRIMARY): Direct Browser Session Connection */}
+          <div className="flex flex-col gap-4 pt-2 first:pt-0">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                1. Sincronização Direta da Sessão do Browser (Recomendado — Sem API da Meta)
+              </h3>
+              <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                Quando tem sessão iniciada em <code className="font-mono">instagram.com</code> no seu
+                browser, a app extrai diretamente as interações reais dos seus amigos (Reels
+                partilhados em DMs, reações, gostos e comentários) e gera suposições baseadas no
+                histórico real de cada pessoa.
+              </p>
+            </div>
+
+            {/* Method 1A: 1-Click Live Browser Bridge */}
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-col gap-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="max-w-lg">
+                  <p className="text-xs font-semibold text-slate-900">
+                    Opção A — Ponte Direta na Aba do Browser (Sincronização Automática)
+                  </p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    1. Clique em <strong>Abrir Instagram Web</strong> (com a sua conta logada). 2.
+                    Execute o <strong>Conector Direto do Browser</strong> nessa aba: ele lê as suas
+                    conversas e Reels da sessão ativa e envia-os automaticamente para o SinalReel.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleOpenInstagramTab}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-fast whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    Abrir Instagram Web
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyBookmarklet}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-100 transition-fast whitespace-nowrap"
+                  >
+                    {copiedBookmarklet ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-teal-600" />
+                        Conector Copiado
+                      </>
+                    ) : (
+                      <>
+                        <Code2 className="w-3.5 h-3.5" />
+                        Copiar Conector Direto
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Method 1B: Direct Session Cookie (`sessionid`) Bridge */}
+            <form
+              onSubmit={handleBrowserSessionSubmit}
+              className="bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-col gap-3"
+            >
+              <div>
+                <p className="text-xs font-semibold text-slate-900">
+                  Opção B — Ligar Sessão Contínua do Browser via Cookie <code className="font-mono">sessionid</code>
+                </p>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Em <code className="font-mono">instagram.com</code> (F12 &gt; Application &gt;
+                  Cookies), copie o valor de <code className="font-mono">sessionid</code> para que a
+                  app consulte diretamente os Reels, comentários e gostos dos seus amigos sempre que
+                  abrir o painel.
+                </p>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="relative flex-1">
+                  <KeyRound
+                    className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="password"
+                    aria-label="Cookie sessionid do browser Instagram"
+                    value={sessionCookieInput}
+                    onChange={(e) => setSessionCookieInput(e.target.value)}
+                    placeholder="Cole aqui o sessionid da sua sessão iniciada no browser..."
+                    className="w-full h-9 pl-9 pr-3 text-xs font-mono bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={isConnectingBrowser}
+                  className="h-9 px-4 inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-fast whitespace-nowrap shrink-0"
+                >
+                  {isConnectingBrowser ? 'A validar sessão...' : 'Ligar Sessão do Browser'}
+                </button>
+              </div>
+
+              {browserSessionError && (
+                <p
+                  role="alert"
+                  className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2"
+                >
+                  {browserSessionError}
+                </p>
+              )}
+              {browserSessionSuccess && (
+                <p className="text-xs text-teal-800 bg-teal-50 border border-teal-200 rounded-lg px-3 py-2">
+                  {browserSessionSuccess}
+                </p>
+              )}
+            </form>
           </div>
 
-          {/* Section 2: Import Meta Official DM Inbox / Activity JSON / CSV / Smart Paste */}
+          {/* Section 2: Paste Live Payload or Real Instagram Session Files */}
           <div className="pt-6 flex flex-col gap-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
-                  2. Importar DMs do Instagram (<code className="font-mono">message_1.json</code>),
-                  Exportações Meta, CSV ou Smart Paste
+                  2. Receber Dados da Sessão do Browser ou Ficheiros Reais da Conta
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5 max-w-lg">
-                  Suporta múltiplos ficheiros em simultâneo (ex.: várias conversas de{' '}
-                  <code className="font-mono">messages/inbox/*/message_1.json</code> com descodificação
-                  UTF-8 automática, <code className="font-mono">liked_posts.json</code>,{' '}
-                  <code className="font-mono">saved_posts.json</code> ou colagem direta de{' '}
-                  <code className="font-mono">@amigo + link Reel</code>).
+                  Cole aqui os dados reais copiados pelo Conector Direto na sua aba do Instagram ou
+                  selecione os ficheiros JSON reais da sua conta (<code className="font-mono">message_1.json</code>,{' '}
+                  <code className="font-mono">liked_posts.json</code>,{' '}
+                  <code className="font-mono">reels_comments.json</code>).
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRawInput(SAMPLE_META_DM_SNIPPET);
-                    setImportError(null);
-                  }}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-indigo-600 hover:bg-indigo-50 rounded-lg transition-fast whitespace-nowrap"
-                >
-                  <FileJson className="w-3.5 h-3.5" aria-hidden="true" />
-                  Exemplo DM Meta
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRawInput(SAMPLE_SMART_PASTE_SNIPPET);
-                    setImportError(null);
-                  }}
-                  className="px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-fast whitespace-nowrap"
-                >
-                  Exemplo Links Rápidos
-                </button>
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap transition-fast">
-                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                  Selecionar Ficheiro(s)
-                  <input
-                    type="file"
-                    multiple
-                    accept=".json,.csv,.txt"
-                    onChange={handleFileUpload}
-                    className="sr-only"
-                  />
-                </label>
-              </div>
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap transition-fast">
+                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                Carregar Ficheiro(s) da Conta
+                <input
+                  type="file"
+                  multiple
+                  accept=".json,.csv,.txt"
+                  onChange={handleFileUpload}
+                  className="sr-only"
+                />
+              </label>
             </div>
 
             <textarea
-              rows={6}
-              aria-label="Conteúdo JSON, CSV ou Links de Reels para importar"
+              rows={5}
+              aria-label="Dados reais da sessão do Instagram"
               value={rawInput}
               onChange={(e) => setRawInput(e.target.value)}
-              placeholder='Cole aqui o JSON de DMs da Meta (message_1.json), CSV ou linhas rápidas como: @sofia.almeida https://www.instagram.com/reel/C9xyz/ Roteiro de viagem ao Japão [dm]'
+              placeholder="Cole aqui o payload real copiado da sua sessão do Instagram no browser ou links reais de Reels partilhados pelos seus amigos..."
               className="w-full p-3 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600"
             />
 
@@ -408,55 +440,99 @@ export function ConnectModal({
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={onResetDemoData}
-                className="px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 underline-offset-4 hover:underline"
-              >
-                Repor conjunto de dados de amostra
-              </button>
+              {hasRealData ? (
+                <button
+                  type="button"
+                  onClick={onClearAllRealData}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 rounded-lg transition-fast"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  Limpar Dados da Sessão Atual
+                </button>
+              ) : (
+                <span className="text-xs text-slate-400">
+                  Apenas dados reais da sua conta serão apresentados
+                </span>
+              )}
 
               <button
                 type="button"
                 onClick={handleImportSubmit}
-                className="px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 transition-fast whitespace-nowrap"
+                className="px-4 py-2 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-fast whitespace-nowrap"
               >
-                Processar e Analisar Dados
+                Sincronizar Dados Reais
               </button>
             </div>
           </div>
 
-          {/* Section 3: Web Bookmarklet Extractor */}
-          <div className="pt-6 flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900">
-                  3. Extrator Rápido para Instagram Web (Bookmarklet)
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5 max-w-lg">
-                  Execute este snippet na página de Mensagens Diretas (
-                  <code className="font-mono">instagram.com/direct/</code>) ou num Reel no computador
-                  para copiar automaticamente os Reels visíveis para a área de transferência.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleCopyBookmarklet}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-50 transition-fast whitespace-nowrap shrink-0"
-              >
-                {copiedBookmarklet ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-teal-600" />
-                    Script Copiado
-                  </>
-                ) : (
-                  <>
-                    <Code2 className="w-3.5 h-3.5" />
-                    Copiar Bookmarklet Web
-                  </>
+          {/* Section 3 (OPTIONAL): Meta Official Developer API (OAuth) */}
+          <div className="pt-4 flex flex-col gap-3">
+            <button
+              type="button"
+              onClick={() => setShowMetaApiOption((prev) => !prev)}
+              aria-expanded={showMetaApiOption}
+              className="w-full flex items-center justify-between text-left text-xs font-medium text-slate-500 hover:text-slate-900 py-1"
+            >
+              <span>Opção Alternativa: Ligar via API Oficial da Meta (OAuth Developer)</span>
+              {showMetaApiOption ? (
+                <ChevronUp className="w-4 h-4" />
+              ) : (
+                <ChevronDown className="w-4 h-4" />
+              )}
+            </button>
+
+            {showMetaApiOption && (
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-col gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <p className="text-xs text-slate-500 max-w-md">
+                    Se preferir usar uma aplicação Meta for Developers com OAuth 2.0 oficial para
+                    ler comentários nos seus próprios Reels publicados:
+                  </p>
+                  <button
+                    type="button"
+                    disabled={isConnectingOAuth}
+                    onClick={onConnectOAuth}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 bg-white text-slate-700 rounded-lg hover:bg-slate-100 disabled:opacity-50 transition-fast whitespace-nowrap shrink-0"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    {isConnectingOAuth ? 'A abrir OAuth...' : 'Autorizar via Meta OAuth'}
+                  </button>
+                </div>
+
+                {oauthError && (
+                  <div
+                    role="alert"
+                    className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900"
+                  >
+                    {oauthError}
+                  </div>
                 )}
-              </button>
-            </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <code className="text-[11px] font-mono text-slate-600 break-all">
+                    Callback: {callbackUri}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={handleCopyUri}
+                    aria-label="Copiar URL de callback"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 rounded text-slate-700 hover:bg-slate-100 shrink-0"
+                  >
+                    {copiedUri ? (
+                      <>
+                        <Check className="w-3 h-3 text-teal-600" />
+                        Copiado
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        Copiar
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

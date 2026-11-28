@@ -5,7 +5,6 @@ import { ConnectModal } from './components/ConnectModal';
 import { FriendsView } from './components/FriendsView';
 import { OverviewView } from './components/OverviewView';
 import { SignalsView } from './components/SignalsView';
-import { createSeedInteractions, SEED_FRIENDS } from './data/seedData';
 import type {
   AnalyticsFilter,
   FriendComputedAnalysis,
@@ -21,7 +20,11 @@ import {
   exportInteractionsToCsv,
   filterInteractions,
 } from './utils/analyticsEngine';
-import { inferCategory } from './utils/instagramParser';
+import {
+  inferCategory,
+  parseInstagramDataInput,
+  parseInstagramWebApiPayload,
+} from './utils/instagramParser';
 
 type NavTab = 'overview' | 'friends' | 'signals';
 
@@ -31,11 +34,18 @@ const TAB_LABELS: Record<NavTab, string> = {
   signals: 'Sinais de Reels',
 };
 
+const LEGACY_DEMO_KEYS = [
+  'sinalreel_friends_v1',
+  'sinalreel_interactions_v1',
+  'sinalreel_notes_v1',
+  'sinalreel_ai_overrides_v1',
+];
+
 const STORAGE_KEYS = {
-  friends: 'sinalreel_friends_v1',
-  interactions: 'sinalreel_interactions_v1',
-  notes: 'sinalreel_notes_v1',
-  aiOverrides: 'sinalreel_ai_overrides_v1',
+  friends: 'sinalreel_real_friends_v2',
+  interactions: 'sinalreel_real_interactions_v2',
+  notes: 'sinalreel_real_notes_v2',
+  aiOverrides: 'sinalreel_real_ai_overrides_v2',
 };
 
 type AiOverrideMap = Record<
@@ -60,35 +70,44 @@ function sanitizeCategory(raw: string): TopicCategory {
   return inferCategory(raw);
 }
 
+function purgeLegacyDemoStorage(): void {
+  try {
+    for (const k of LEGACY_DEMO_KEYS) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 function loadFromStorage<T>(key: string, fallback: () => T): T {
   try {
     const raw = window.localStorage.getItem(key);
     if (!raw) return fallback();
-    const parsed = JSON.parse(raw) as T;
-    if (Array.isArray(parsed) && parsed.length === 0) return fallback();
-    return parsed;
+    return JSON.parse(raw) as T;
   } catch {
     return fallback();
   }
 }
 
 export default function App() {
+  useState(() => {
+    purgeLegacyDemoStorage();
+    return true;
+  });
+
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
   const [friends, setFriends] = useState<FriendProfile[]>(() =>
-    loadFromStorage(STORAGE_KEYS.friends, () => SEED_FRIENDS)
+    loadFromStorage(STORAGE_KEYS.friends, () => [])
   );
   const [interactions, setInteractions] = useState<ReelInteraction[]>(() =>
-    loadFromStorage(STORAGE_KEYS.interactions, () => createSeedInteractions())
+    loadFromStorage(STORAGE_KEYS.interactions, () => [])
   );
   const [personalNotes, setPersonalNotes] = useState<Record<string, string>>(() =>
-    loadFromStorage(STORAGE_KEYS.notes, () => ({
-      ines_martins: 'Procura T2 em Campo de Ourique / Lisboa; enviou simulações de Euribor.',
-      tiago_ferreira: 'Em fase de validação de Micro-SaaS B2B com agentes de IA.',
-      sofia_almeida: 'A organizar roteiro de 14 dias ao Japão para a primavera.',
-    }))
+    loadFromStorage(STORAGE_KEYS.notes, () => ({}))
   );
   const [aiOverrides, setAiOverrides] = useState<AiOverrideMap>(() =>
     loadFromStorage(STORAGE_KEYS.aiOverrides, () => ({}))
@@ -101,7 +120,7 @@ export default function App() {
   });
 
   const [selectedFriendId, setSelectedFriendId] = useState<string>(
-    () => friends[0]?.id ?? SEED_FRIENDS[0].id
+    () => friends[0]?.id ?? ''
   );
   const [analyzingFriendId, setAnalyzingFriendId] = useState<string | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
@@ -111,7 +130,7 @@ export default function App() {
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [isConnectingOAuth, setIsConnectingOAuth] = useState(false);
 
-  // Persist user data changes to localStorage
+  // Persist real user data changes to localStorage
   useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_KEYS.friends, JSON.stringify(friends));
@@ -176,6 +195,23 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const handleImportParsedData = useCallback(
+    (newInteractions: ReelInteraction[], discoveredFriends: FriendProfile[]) => {
+      setFriends((prev) => {
+        const existingIds = new Set(prev.map((f) => f.id));
+        return [...prev, ...discoveredFriends.filter((f) => !existingIds.has(f.id))];
+      });
+      setInteractions((prev) => {
+        const existingIds = new Set(prev.map((i) => i.id));
+        return [...newInteractions.filter((i) => !existingIds.has(i.id)), ...prev];
+      });
+      if (discoveredFriends[0]) {
+        setSelectedFriendId((prev) => prev || discoveredFriends[0].id);
+      }
+    },
+    []
+  );
+
   const fetchAccountStatus = useCallback(async () => {
     try {
       const resp = await fetch('/api/auth/instagram/status');
@@ -183,7 +219,33 @@ export default function App() {
       const data = (await resp.json()) as InstagramAccountStatus;
       setAccountStatus(data);
 
-      if (data.connected) {
+      if (data.connected && data.connectionMode === 'browser_session') {
+        const syncResp = await fetch('/api/instagram/web-session/sync');
+        if (syncResp.ok) {
+          const syncJson = (await syncResp.json()) as {
+            inboxPayload?: Record<string, unknown>;
+            feedPayload?: Record<string, unknown>;
+          };
+          if (syncJson.inboxPayload && typeof syncJson.inboxPayload === 'object') {
+            const parsedInbox = parseInstagramWebApiPayload(syncJson.inboxPayload);
+            if (parsedInbox && parsedInbox.interactions.length > 0) {
+              handleImportParsedData(
+                parsedInbox.interactions,
+                parsedInbox.friendsDiscovered
+              );
+            }
+          }
+          if (syncJson.feedPayload && typeof syncJson.feedPayload === 'object') {
+            const parsedFeed = parseInstagramWebApiPayload(syncJson.feedPayload);
+            if (parsedFeed && parsedFeed.interactions.length > 0) {
+              handleImportParsedData(
+                parsedFeed.interactions,
+                parsedFeed.friendsDiscovered
+              );
+            }
+          }
+        }
+      } else if (data.connected && data.connectionMode === 'oauth') {
         const reelsResp = await fetch('/api/instagram/reels');
         if (reelsResp.ok) {
           const reelsJson = (await reelsResp.json()) as {
@@ -229,7 +291,7 @@ export default function App() {
                     commentObj.username?.[0] ?? 'I'
                   ).toUpperCase()}</text></svg>`
                 )}`,
-                relationshipLabel: 'Via Instagram OAuth',
+                relationshipLabel: 'Via Instagram',
               });
             }
 
@@ -265,24 +327,14 @@ export default function App() {
           }
 
           if (discoveredInteractions.length > 0) {
-            setFriends((prev) => {
-              const existingIds = new Set(prev.map((p) => p.id));
-              return [...prev, ...discoveredFriends.filter((f) => !existingIds.has(f.id))];
-            });
-            setInteractions((prev) => {
-              const existingIds = new Set(prev.map((p) => p.id));
-              return [
-                ...discoveredInteractions.filter((i) => !existingIds.has(i.id)),
-                ...prev,
-              ];
-            });
+            handleImportParsedData(discoveredInteractions, discoveredFriends);
           }
         }
       }
     } catch {
       // Non-blocking status fetch
     }
-  }, []);
+  }, [handleImportParsedData]);
 
   useEffect(() => {
     void fetchAccountStatus();
@@ -290,6 +342,31 @@ export default function App() {
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
+      // Support cross-tab Live Browser Bridge from instagram.com popup or current origin
+      if (event.data?.type === 'SINALREEL_BROWSER_RAW_SYNC' && event.data?.payload) {
+        const parsed = parseInstagramDataInput(
+          typeof event.data.payload === 'string'
+            ? event.data.payload
+            : JSON.stringify(event.data.payload)
+        );
+        if (parsed.ok) {
+          handleImportParsedData(parsed.interactions, parsed.friendsDiscovered);
+          setAccountStatus((prev) => ({
+            connected: true,
+            configured: prev?.configured ?? false,
+            redirectUri:
+              prev?.redirectUri ?? `${window.location.origin}/auth/callback`,
+            connectionMode: 'browser_session',
+            user: prev?.user ?? {
+              id: 'browser_live',
+              username: '@sessao_browser_ativa',
+              source: 'browser_session',
+            },
+          }));
+        }
+        return;
+      }
+
       const origin = event.origin;
       if (!origin.endsWith('.run.app') && !origin.includes('localhost')) {
         return;
@@ -305,13 +382,67 @@ export default function App() {
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [fetchAccountStatus]);
+  }, [fetchAccountStatus, handleImportParsedData]);
 
   const analytics = useMemo(
     () =>
       computeDashboardAnalytics(friends, interactions, filter, Date.now(), aiOverrides),
     [friends, interactions, filter, aiOverrides]
   );
+
+  const handleConnectBrowserSession = async (
+    sessionCookieInput: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const resp = await fetch('/api/instagram/web-session/connect', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ sessionCookie: sessionCookieInput }),
+      });
+      const data = (await resp.json()) as {
+        connected?: boolean;
+        message?: string;
+        user?: InstagramAccountStatus['user'];
+        rawInboxPayload?: Record<string, unknown>;
+      };
+      if (!resp.ok || !data.connected) {
+        return {
+          ok: false,
+          message:
+            data.message ||
+            'Não foi possível autenticar a sessão do Instagram. Verifique se a sessão no browser está ativa.',
+        };
+      }
+
+      let importedCount = 0;
+      let friendsCount = 0;
+      if (data.rawInboxPayload && typeof data.rawInboxPayload === 'object') {
+        const parsed = parseInstagramWebApiPayload(data.rawInboxPayload);
+        if (parsed && parsed.interactions.length > 0) {
+          handleImportParsedData(parsed.interactions, parsed.friendsDiscovered);
+          importedCount = parsed.interactions.length;
+          friendsCount = parsed.friendsDiscovered.length;
+        }
+      }
+
+      await fetchAccountStatus();
+      return {
+        ok: true,
+        message:
+          importedCount > 0
+            ? `Sessão do Instagram ligada (${data.user?.username ?? '@instagram'}). ${importedCount} interações reais e ${friendsCount} amigos sincronizados.`
+            : `Sessão do Instagram ligada (${data.user?.username ?? '@instagram'}).`,
+      };
+    } catch {
+      return {
+        ok: false,
+        message: 'Erro ao comunicar com o servidor para ligar a sessão do browser.',
+      };
+    }
+  };
 
   const handleConnectOAuth = async () => {
     setOauthError(null);
@@ -322,7 +453,7 @@ export default function App() {
       if (!resp.ok || !data.url) {
         setOauthError(
           data.message ||
-            'Não foi possível iniciar o OAuth do Instagram. Verifique as credenciais no servidor.'
+            'Não foi possível iniciar o OAuth do Instagram. Utilize a ligação direta de sessão do browser acima.'
         );
         setIsConnectingOAuth(false);
         return;
@@ -339,7 +470,7 @@ export default function App() {
     }
   };
 
-  const handleDisconnectOAuth = async () => {
+  const handleDisconnectAccount = async () => {
     try {
       await fetch('/api/auth/instagram/logout', {
         method: 'POST',
@@ -351,27 +482,12 @@ export default function App() {
     }
   };
 
-  const handleImportParsedData = (
-    newInteractions: ReelInteraction[],
-    discoveredFriends: FriendProfile[]
-  ) => {
-    setFriends((prev) => {
-      const existingIds = new Set(prev.map((f) => f.id));
-      return [...prev, ...discoveredFriends.filter((f) => !existingIds.has(f.id))];
-    });
-    setInteractions((prev) => [...newInteractions, ...prev]);
-    if (discoveredFriends[0]) {
-      setSelectedFriendId(discoveredFriends[0].id);
-    }
-  };
-
-  const handleResetDemoData = () => {
-    const freshFriends = SEED_FRIENDS;
-    const freshInteractions = createSeedInteractions();
-    setFriends(freshFriends);
-    setInteractions(freshInteractions);
+  const handleClearAllRealData = () => {
+    setFriends([]);
+    setInteractions([]);
+    setPersonalNotes({});
     setAiOverrides({});
-    setSelectedFriendId(freshFriends[0].id);
+    setSelectedFriendId('');
     setFilter({ timeframeDays: 30, friendId: 'all', signalType: 'all' });
     setConnectModalOpen(false);
   };
@@ -422,6 +538,7 @@ export default function App() {
         body: JSON.stringify({
           targetName: targetFriend.name,
           targetHandle: targetFriend.handle,
+          personalNote: personalNotes[friendId] ?? '',
           interactions: friendInteractions,
         }),
       });
@@ -603,11 +720,15 @@ export default function App() {
             <p className="font-medium text-slate-900">
               {accountStatus?.connected
                 ? `Ligado: ${accountStatus.user?.username}`
-                : 'Memória Local Ativa'}
+                : friends.length > 0
+                ? 'Sessão Real Sincronizada'
+                : 'Aguardando Sessão Instagram'}
             </p>
             <p className="text-slate-500 mt-0.5">
               {accountStatus?.connected
-                ? 'Sincronizado via Instagram API'
+                ? accountStatus.connectionMode === 'browser_session'
+                  ? 'Sessão Direta do Browser'
+                  : 'Via OAuth Instagram'
                 : `${friends.length} amigos · ${interactions.length} interações`}
             </p>
           </div>
@@ -620,7 +741,7 @@ export default function App() {
             className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-50 transition-fast whitespace-nowrap"
           >
             <Instagram className="w-3.5 h-3.5" aria-hidden="true" />
-            Gerir Conta e Dados
+            Gerir Sessão Instagram
           </button>
         </div>
       </aside>
@@ -667,7 +788,9 @@ export default function App() {
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-fast whitespace-nowrap shrink-0"
             >
               <Instagram className="w-3.5 h-3.5" aria-hidden="true" />
-              {accountStatus?.connected ? accountStatus.user?.username : 'Ligar Instagram'}
+              {accountStatus?.connected
+                ? accountStatus.user?.username
+                : 'Ligar Sessão Instagram'}
             </button>
           </div>
         </header>
@@ -720,11 +843,13 @@ export default function App() {
         isOpen={connectModalOpen}
         onClose={() => setConnectModalOpen(false)}
         accountStatus={accountStatus}
+        onConnectBrowserSession={handleConnectBrowserSession}
         onConnectOAuth={handleConnectOAuth}
-        onDisconnectOAuth={handleDisconnectOAuth}
-        onSyncOAuthNow={fetchAccountStatus}
+        onDisconnectAccount={handleDisconnectAccount}
+        onSyncNow={fetchAccountStatus}
         onImportParsedData={handleImportParsedData}
-        onResetDemoData={handleResetDemoData}
+        onClearAllRealData={handleClearAllRealData}
+        hasRealData={friends.length > 0 || interactions.length > 0}
         oauthError={oauthError}
         isConnectingOAuth={isConnectingOAuth}
       />
@@ -744,7 +869,7 @@ export default function App() {
         onSetTimeframe={(days) => setFilter((prev) => ({ ...prev, timeframeDays: days }))}
         onOpenConnect={() => setConnectModalOpen(true)}
         onExportCsv={() => handleExportCsv()}
-        onResetDemo={handleResetDemoData}
+        onClearData={handleClearAllRealData}
       />
     </div>
   );

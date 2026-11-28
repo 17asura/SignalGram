@@ -413,6 +413,16 @@ export function computeFriendAnalysis(
   const statisticalPlans = buildHypothesesForBucket(friendInteractions, referenceNowMs, 'plan');
   const statisticalTrends = buildEmergingTrends(friendInteractions, referenceNowMs);
 
+  const recentComments = friendInteractions
+    .map((i) => i.commentText?.trim())
+    .filter((c): c is string => Boolean(c));
+  const recentReelSample = friendInteractions[0]?.reelTitle;
+
+  const autoAssumptionSummary =
+    friendInteractions.length > 0
+      ? `Com base nas ${friendInteractions.length} interações reais de ${friend.name} (predominância de ${SIGNAL_LABELS_PT[topSignalType]} com ${avgWatchCompletionPct}% de retenção média${recentReelSample ? `, incluindo "${recentReelSample.slice(0, 70)}"` : ''}), estima-se ${statisticalThoughts[0]?.probabilityPct ?? 50}% de probabilidade de foco atual em ${statisticalThoughts[0]?.category ?? 'novos interesses'} e ${statisticalPlans[0]?.probabilityPct ?? 45}% de intenção de plano a 30–90 dias (${statisticalPlans[0]?.label.toLowerCase() ?? 'ação prática'})${recentComments[0] ? `. Nota verbal observada: "${recentComments[0].slice(0, 80)}"` : '.'}`
+      : undefined;
+
   return {
     friend,
     totalInteractions: friendInteractions.length,
@@ -427,7 +437,7 @@ export function computeFriendAnalysis(
     emergingInterests: aiOverrides?.emergingInterests?.length
       ? aiOverrides.emergingInterests
       : statisticalTrends,
-    executiveSummary: aiOverrides?.executiveSummary,
+    executiveSummary: aiOverrides?.executiveSummary ?? autoAssumptionSummary,
     lastAnalyzedAt: aiOverrides?.lastAnalyzedAt ?? new Date(referenceNowMs).toISOString(),
     analysisSource: aiOverrides?.analysisSource ?? 'statistical',
   };

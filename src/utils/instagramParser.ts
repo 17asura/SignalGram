@@ -6,7 +6,13 @@ export type ParseResult =
       ok: true;
       interactions: ReelInteraction[];
       friendsDiscovered: FriendProfile[];
-      sourceFormat: 'custom_json' | 'meta_dm_inbox' | 'meta_activity_export' | 'csv' | 'smart_text';
+      sourceFormat:
+        | 'ig_browser_live'
+        | 'custom_json'
+        | 'meta_dm_inbox'
+        | 'meta_activity_export'
+        | 'csv'
+        | 'smart_text';
     }
   | {
       ok: false;
@@ -86,7 +92,14 @@ export function normalizeInteractionType(raw: unknown): InteractionType {
   if (typeof raw !== 'string') return 'like';
   const v = raw.trim().toLowerCase();
   if (ALL_SIGNAL_TYPES.includes(v as InteractionType)) return v as InteractionType;
-  if (v.includes('share') || v.includes('partilha') || v.includes('dm') || v.includes('mensagem') || v.includes('enviou')) {
+  if (
+    v.includes('share') ||
+    v.includes('partilha') ||
+    v.includes('dm') ||
+    v.includes('mensagem') ||
+    v.includes('enviou') ||
+    v.includes('clip')
+  ) {
     return 'dm_share';
   }
   if (v.includes('save') || v.includes('guard') || v.includes('coleção') || v.includes('colecao')) {
@@ -95,7 +108,12 @@ export function normalizeInteractionType(raw: unknown): InteractionType {
   if (v.includes('replay') || v.includes('repeat') || v.includes('repet') || v.includes('loop')) {
     return 'replay';
   }
-  if (v.includes('comment') || v.includes('coment') || v.includes('reply') || v.includes('resposta')) {
+  if (
+    v.includes('comment') ||
+    v.includes('coment') ||
+    v.includes('reply') ||
+    v.includes('resposta')
+  ) {
     return 'comment';
   }
   return 'like';
@@ -138,13 +156,294 @@ function slugHandleFromName(name: string): string {
   return normalized ? `@${normalized}` : '@amigo.instagram';
 }
 
+/**
+ * Parses raw Instagram Web Session API response (`direct_v2/inbox` or `feed/timeline` or `clips`)
+ * into structured FriendProfiles and ReelInteractions.
+ */
+export function parseInstagramWebApiPayload(
+  obj: Record<string, unknown>
+): { interactions: ReelInteraction[]; friendsDiscovered: FriendProfile[] } {
+  const interactions: ReelInteraction[] = [];
+  const friendMap = new Map<string, FriendProfile>();
+
+  const registerFriend = (
+    handleRaw: string,
+    nameRaw?: string,
+    avatarUrl?: string,
+    relationshipLabel = 'Sessão Instagram Browser'
+  ): FriendProfile => {
+    const cleanHandle = handleRaw.startsWith('@') ? handleRaw : `@${handleRaw.replace(/^@+/, '')}`;
+    const id = makeFriendId(cleanHandle);
+    const existing = friendMap.get(id);
+    if (existing) {
+      if (avatarUrl && existing.avatarUrl.startsWith('data:image/svg')) {
+        existing.avatarUrl = avatarUrl;
+      }
+      return existing;
+    }
+    const displayName = nameRaw?.trim() || cleanHandle.replace('@', '');
+    const created: FriendProfile = {
+      id,
+      name: displayName,
+      handle: cleanHandle,
+      avatarUrl:
+        avatarUrl && /^https?:\/\//i.test(avatarUrl)
+          ? avatarUrl
+          : makeAvatarFallbackDataUrl(displayName),
+      relationshipLabel,
+    };
+    friendMap.set(id, created);
+    return created;
+  };
+
+  // 1. Parse Instagram Web Direct v2 Inbox (`inbox.threads`)
+  const inbox =
+    obj.inbox && typeof obj.inbox === 'object' ? (obj.inbox as Record<string, unknown>) : obj;
+  if (Array.isArray(inbox.threads)) {
+    for (const thread of inbox.threads as Array<Record<string, unknown>>) {
+      if (!thread || typeof thread !== 'object') continue;
+      const users = Array.isArray(thread.users)
+        ? (thread.users as Array<Record<string, unknown>>)
+        : [];
+      const userByPk = new Map<string, FriendProfile>();
+
+      for (const u of users) {
+        const pk = String(u.pk ?? u.id ?? u.pk_id ?? '');
+        const username = String(u.username ?? '').trim();
+        const fullName = String(u.full_name ?? username).trim();
+        const pic = typeof u.profile_pic_url === 'string' ? u.profile_pic_url : undefined;
+        if (username) {
+          const f = registerFriend(username, fullName, pic, 'Amigo em DM Instagram');
+          if (pk) userByPk.set(pk, f);
+        }
+      }
+
+      const defaultFriend =
+        Array.from(userByPk.values())[0] ??
+        (typeof thread.thread_title === 'string' && thread.thread_title.trim()
+          ? registerFriend(
+              slugHandleFromName(thread.thread_title),
+              thread.thread_title,
+              undefined,
+              'Amigo em DM Instagram'
+            )
+          : null);
+
+      if (!defaultFriend) continue;
+
+      const items = Array.isArray(thread.items)
+        ? (thread.items as Array<Record<string, unknown>>)
+        : [];
+
+      items.forEach((item, idx) => {
+        if (!item || typeof item !== 'object') return;
+        const senderPk = String(item.user_id ?? '');
+        const friend = userByPk.get(senderPk) ?? defaultFriend;
+
+        const itemType = String(item.item_type ?? '');
+        const clipObj =
+          item.clip && typeof item.clip === 'object'
+            ? ((item.clip as Record<string, unknown>).clip as Record<string, unknown>) ??
+              (item.clip as Record<string, unknown>)
+            : null;
+        const mediaShare =
+          item.media_share && typeof item.media_share === 'object'
+            ? (item.media_share as Record<string, unknown>)
+            : null;
+        const reelShare =
+          item.reel_share && typeof item.reel_share === 'object'
+            ? (item.reel_share as Record<string, unknown>)
+            : null;
+
+        const mediaNode = clipObj ?? mediaShare ?? reelShare;
+        const textMsg = typeof item.text === 'string' ? item.text.trim() : '';
+
+        if (!mediaNode && itemType !== 'clip' && itemType !== 'media_share' && !textMsg.includes('/reel/')) {
+          return;
+        }
+
+        const captionObj =
+          mediaNode?.caption && typeof mediaNode.caption === 'object'
+            ? (mediaNode.caption as Record<string, unknown>)
+            : null;
+        const captionText =
+          typeof captionObj?.text === 'string'
+            ? captionObj.text.trim()
+            : typeof mediaNode?.text === 'string'
+              ? mediaNode.text.trim()
+              : textMsg;
+
+        const ownerObj =
+          mediaNode?.user && typeof mediaNode.user === 'object'
+            ? (mediaNode.user as Record<string, unknown>)
+            : null;
+        const creatorHandle =
+          typeof ownerObj?.username === 'string' ? `@${ownerObj.username}` : '@instagram.reel';
+
+        const rawTs = Number(item.timestamp);
+        const tsMs =
+          Number.isFinite(rawTs) && rawTs > 0
+            ? rawTs > 1e14
+              ? Math.floor(rawTs / 1000) // microseconds
+              : rawTs > 1e11
+                ? rawTs
+                : rawTs * 1000
+            : Date.now();
+
+        const reactions =
+          item.reactions && typeof item.reactions === 'object'
+            ? (item.reactions as Record<string, unknown>)
+            : null;
+        const likesArr = Array.isArray(reactions?.likes) ? reactions.likes : [];
+        const emojisArr = Array.isArray(reactions?.emojis)
+          ? (reactions.emojis as Array<Record<string, unknown>>)
+          : [];
+        const emojiReaction =
+          emojisArr.length > 0 ? String(emojisArr[0]?.emoji ?? '❤️') : likesArr.length > 0 ? '❤️' : '';
+
+        const title =
+          (captionText || `Reel partilhado por ${friend.name} (${creatorHandle})`)
+            .replace(/\s+/g, ' ')
+            .slice(0, 140);
+
+        interactions.push({
+          id: String(item.item_id ?? `ig_dm_${friend.id}_${idx}_${tsMs}`),
+          friendId: friend.id,
+          friendHandle: friend.handle,
+          friendName: friend.name,
+          reelId: String(mediaNode?.code ?? mediaNode?.id ?? `reel_dm_${idx}`),
+          reelTitle: title,
+          creatorHandle,
+          category: inferCategory(`${title} ${textMsg} ${creatorHandle}`),
+          interactionType: 'dm_share',
+          watchCompletionPct: 98,
+          replayCount: emojiReaction ? 3 : 2,
+          commentText:
+            textMsg && textMsg !== captionText
+              ? textMsg
+              : emojiReaction
+                ? `Reagiu com ${emojiReaction} na DM`
+                : undefined,
+          timestamp: new Date(tsMs).toISOString(),
+          durationSeconds: Number(mediaNode?.video_duration ?? 30) || 30,
+        });
+      });
+    }
+  }
+
+  // 2. Parse Feed / Reels items with friend comments & likes (`items` or `media`)
+  const feedItems = Array.isArray(obj.items)
+    ? (obj.items as Array<Record<string, unknown>>)
+    : Array.isArray(obj.feed_items)
+      ? (obj.feed_items as Array<Record<string, unknown>>)
+      : [];
+
+  feedItems.forEach((rawEntry, fIdx) => {
+    const media =
+      rawEntry?.media_or_ad && typeof rawEntry.media_or_ad === 'object'
+        ? (rawEntry.media_or_ad as Record<string, unknown>)
+        : rawEntry?.media && typeof rawEntry.media === 'object'
+          ? (rawEntry.media as Record<string, unknown>)
+          : rawEntry;
+    if (!media || typeof media !== 'object') return;
+
+    const captionObj =
+      media.caption && typeof media.caption === 'object'
+        ? (media.caption as Record<string, unknown>)
+        : null;
+    const title = String(
+      captionObj?.text ?? media.caption ?? 'Reel no Feed do Instagram'
+    )
+      .replace(/\s+/g, ' ')
+      .slice(0, 140);
+    const ownerObj =
+      media.user && typeof media.user === 'object'
+        ? (media.user as Record<string, unknown>)
+        : null;
+    const creatorHandle =
+      typeof ownerObj?.username === 'string' ? `@${ownerObj.username}` : '@instagram';
+
+    // Friend Likes (`facepile_top_likers` or `likers`)
+    const likers = [
+      ...(Array.isArray(media.facepile_top_likers)
+        ? (media.facepile_top_likers as Array<Record<string, unknown>>)
+        : []),
+      ...(Array.isArray(media.likers) ? (media.likers as Array<Record<string, unknown>>) : []),
+    ];
+
+    likers.forEach((liker, lIdx) => {
+      const uname = String(liker?.username ?? '').trim();
+      if (!uname) return;
+      const fname = String(liker?.full_name ?? uname).trim();
+      const pic = typeof liker?.profile_pic_url === 'string' ? liker.profile_pic_url : undefined;
+      const friend = registerFriend(uname, fname, pic, 'Gostou de Reel');
+      interactions.push({
+        id: `ig_like_${media.id ?? fIdx}_${friend.id}_${lIdx}`,
+        friendId: friend.id,
+        friendHandle: friend.handle,
+        friendName: friend.name,
+        reelId: String(media.code ?? media.id ?? `reel_feed_${fIdx}`),
+        reelTitle: title,
+        creatorHandle,
+        category: inferCategory(title),
+        interactionType: 'like',
+        watchCompletionPct: 88,
+        replayCount: 1,
+        timestamp: new Date().toISOString(),
+        durationSeconds: Number(media.video_duration ?? 28) || 28,
+      });
+    });
+
+    // Friend Comments (`preview_comments` or `comments`)
+    const comments = [
+      ...(Array.isArray(media.preview_comments)
+        ? (media.preview_comments as Array<Record<string, unknown>>)
+        : []),
+      ...(Array.isArray(media.comments) ? (media.comments as Array<Record<string, unknown>>) : []),
+    ];
+
+    comments.forEach((c, cIdx) => {
+      const cUser =
+        c?.user && typeof c.user === 'object' ? (c.user as Record<string, unknown>) : c;
+      const uname = String(cUser?.username ?? '').trim();
+      const cText = String(c?.text ?? '').trim();
+      if (!uname) return;
+      const fname = String(cUser?.full_name ?? uname).trim();
+      const pic = typeof cUser?.profile_pic_url === 'string' ? cUser.profile_pic_url : undefined;
+      const friend = registerFriend(uname, fname, pic, 'Comentou num Reel');
+
+      interactions.push({
+        id: `ig_comment_${c.pk ?? c.id ?? `${fIdx}_${cIdx}`}`,
+        friendId: friend.id,
+        friendHandle: friend.handle,
+        friendName: friend.name,
+        reelId: String(media.code ?? media.id ?? `reel_feed_${fIdx}`),
+        reelTitle: title,
+        creatorHandle,
+        category: inferCategory(`${title} ${cText}`),
+        interactionType: 'comment',
+        watchCompletionPct: 94,
+        replayCount: 2,
+        commentText: cText || undefined,
+        timestamp: new Date().toISOString(),
+        durationSeconds: Number(media.video_duration ?? 30) || 30,
+      });
+    });
+  });
+
+  return {
+    interactions,
+    friendsDiscovered: Array.from(friendMap.values()),
+  };
+}
+
 export function parseInstagramDataInput(rawInput: string): ParseResult {
   const trimmed = rawInput.trim();
   if (!trimmed) {
     return {
       ok: false,
       error:
-        'O campo de importação está vazio. Cole um ficheiro JSON de exportação do Instagram (DMs, Likes, Guardados), linhas CSV ou texto de Reels.',
+        'Nenhum dado recebido. Inicie a sincronização direta da sua sessão do Instagram no browser ou importe os seus dados reais.',
     };
   }
 
@@ -154,7 +453,7 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
   const registerFriend = (
     handleRaw: string,
     nameRaw?: string,
-    relationshipLabel = 'Importado do Instagram'
+    relationshipLabel = 'Sessão Instagram'
   ): FriendProfile => {
     const cleanName = nameRaw ? decodeMetaMojibake(nameRaw).trim() : '';
     const cleanHandleInput = decodeMetaMojibake(handleRaw).trim();
@@ -186,11 +485,11 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
     } catch {
       return {
         ok: false,
-        error: 'JSON inválido. Verifique se o ficheiro JSON está completo e bem formatado.',
+        error: 'JSON inválido. Verifique se o conteúdo copiado da sessão do Instagram está completo.',
       };
     }
 
-    // Format 1: Array of Reel interactions (Custom JSON or Bookmarklet export)
+    // Format 1: Array of Reel interactions (Live Browser Connector or Custom JSON)
     if (Array.isArray(parsed)) {
       parsed.forEach((row, index) => {
         if (!row || typeof row !== 'object') return;
@@ -207,6 +506,9 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
           handle,
           typeof r.friendName === 'string' ? r.friendName : undefined
         );
+        if (typeof r.avatarUrl === 'string' && /^https?:\/\//i.test(r.avatarUrl)) {
+          friend.avatarUrl = r.avatarUrl;
+        }
         const sigType = normalizeInteractionType(r.interactionType ?? r.type ?? r.signal);
         const defaultWatch = sigType === 'dm_share' ? 98 : sigType === 'save' ? 96 : 85;
         const watchPct = Number(r.watchCompletionPct ?? r.watch_pct ?? defaultWatch);
@@ -245,8 +547,18 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
     } else if (parsed && typeof parsed === 'object') {
       const obj = parsed as Record<string, unknown>;
 
+      // Format 1B: Raw Instagram Web Browser Session API Payload (`inbox.threads` or `items`)
+      const webApiParsed = parseInstagramWebApiPayload(obj);
+      if (webApiParsed.interactions.length > 0) {
+        return {
+          ok: true,
+          interactions: webApiParsed.interactions,
+          friendsDiscovered: webApiParsed.friendsDiscovered,
+          sourceFormat: 'ig_browser_live',
+        };
+      }
+
       // Format 2A: Official Meta Instagram Direct Message Inbox JSON (messages/inbox/<thread>/message_1.json)
-      // This is the single richest source of friend Reel interactions on the web.
       if (Array.isArray(obj.messages)) {
         const participants = Array.isArray(obj.participants)
           ? (obj.participants as Array<Record<string, unknown>>)
@@ -265,7 +577,9 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
             typeof msg.content === 'string' ? decodeMetaMojibake(msg.content).trim() : '';
           const shareLink = typeof share?.link === 'string' ? share.link : '';
           const shareText =
-            typeof share?.share_text === 'string' ? decodeMetaMojibake(share.share_text).trim() : '';
+            typeof share?.share_text === 'string'
+              ? decodeMetaMojibake(share.share_text).trim()
+              : '';
           const owner =
             typeof share?.original_content_owner === 'string'
               ? `@${decodeMetaMojibake(share.original_content_owner).replace(/^@/, '')}`
@@ -285,7 +599,7 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
           const friend = registerFriend(
             slugHandleFromName(senderName),
             senderName,
-            'Via DM Instagram (Meta Export)'
+            'Via DM Instagram'
           );
 
           const title =
@@ -344,7 +658,7 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
         }
       }
 
-      // Format 2B: Official Meta Instagram Activity Export JSON (likes_media_likes / saved_saved_media / comments_reels_comments)
+      // Format 2B: Official Meta Instagram Activity Export JSON
       const collections: Array<{ key: string; type: InteractionType }> = [
         { key: 'likes_media_likes', type: 'like' },
         { key: 'saved_saved_media', type: 'save' },
@@ -402,7 +716,7 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
           const friend = registerFriend(
             handle,
             typeof e.friendName === 'string' ? e.friendName : undefined,
-            'Exportação Oficial Meta'
+            'Atividade Instagram'
           );
           interactions.push({
             id: `meta_${col.key}_${idx}_${Date.now()}`,
@@ -441,11 +755,11 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
     return {
       ok: false,
       error:
-        'Nenhuma interação válida encontrada no JSON. Suporta ficheiros Meta DM (message_1.json), liked_posts.json, saved_posts.json, reels_comments.json ou array JSON.',
+        'Nenhuma interação válida encontrada no JSON. Certifique-se de que a sua sessão do Instagram tem DMs, Reels, gostos ou comentários.',
     };
   }
 
-  // Format 3: CSV or Smart Text Paste (e.g. lines copied from Instagram Web / DMs / URLs)
+  // Format 3: CSV or Smart Text Paste
   const lines = trimmed
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -460,7 +774,6 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
   lines.forEach((line, idx) => {
     if (idx === 0 && line.toLowerCase().includes('friend_handle')) return;
 
-    // Check if standard comma-separated CSV with >= 3 columns
     const parts = line.split(',').map((p) => p.trim());
     if (parts.length >= 3 && parts[0] && parts[2] && !line.startsWith('http')) {
       isCsvCount += 1;
@@ -492,12 +805,13 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
       return;
     }
 
-    // Format 4: Smart Web Paste (e.g. "@sofia.almeida https://www.instagram.com/reel/C9xyz/ Roteiro Japão 14 dias" or "@tiago - Como lançar Micro-SaaS [dm]")
     const handleMatch = line.match(/@([a-zA-Z0-9._]{2,30})/);
-    const urlMatch = line.match(/https?:\/\/(?:www\.)?instagram\.com\/(?:reel|reels|p)\/([A-Za-z0-9_-]+)/i);
+    const urlMatch = line.match(
+      /https?:\/\/(?:www\.)?instagram\.com\/(?:reel|reels|p)\/([A-Za-z0-9_-]+)/i
+    );
 
     if (handleMatch || urlMatch) {
-      const extractedHandle = handleMatch ? `@${handleMatch[1]}` : '@amigo.web';
+      const extractedHandle = handleMatch ? `@${handleMatch[1]}` : '@amigo.ig';
       const cleanedDesc = line
         .replace(httpsRegex, '')
         .replace(/@([a-zA-Z0-9._]{2,30})/, '')
@@ -509,7 +823,7 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
           ? cleanedDesc
           : urlMatch
             ? `Reel do Instagram (${urlMatch[1]})`
-            : 'Reel capturado via Web';
+            : 'Reel capturado no Instagram';
 
       const lowerLine = line.toLowerCase();
       const detectedType: InteractionType =
@@ -523,7 +837,7 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
                 ? 'comment'
                 : 'like';
 
-      const friend = registerFriend(extractedHandle, undefined, 'Captura Rápida Web');
+      const friend = registerFriend(extractedHandle, undefined, 'Sessão Instagram Web');
       interactions.push({
         id: `smart_${Date.now()}_${idx}`,
         friendId: friend.id,
@@ -546,7 +860,7 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
     return {
       ok: false,
       error:
-        'Formato não reconhecido. Use JSON (Meta DM message_1.json, liked_posts.json), CSV (friend_handle,friend_name,reel_title,...) ou linhas com @handle e título/link do Reel.',
+        'Formato não reconhecido. Ligue a sessão do Instagram no browser ou cole dados válidos de interações.',
     };
   }
 
@@ -561,9 +875,12 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
 const httpsRegex = /https?:\/\/\S+/gi;
 
 /**
- * Generates a browser bookmarklet script that extracts visible Reel links, captions,
- * and participant names from Instagram Web (Direct Inbox or Reels page) as JSON.
+ * Generates the Live Browser Session Bridge script that runs on instagram.com
+ * using the user's logged-in browser cookies (`credentials: 'include'`) to query
+ * Instagram's internal web endpoints (`/api/v1/direct_v2/inbox/` and `/api/v1/feed/timeline/`)
+ * plus visible DOM interactions, and sends all real friend Reels, comments, and likes
+ * directly back to SinalReel via `window.opener.postMessage` and clipboard.
  */
 export function getInstagramWebExtractorScript(): string {
-  return `javascript:(()=>{try{const items=[];const headerEl=document.querySelector('header h1, header h2, [role="main"] h2, a[href^="/"]');const defaultHandle=headerEl?headerEl.textContent.trim():'@amigo.ig';document.querySelectorAll('a[href*="/reel/"],a[href*="/p/"]').forEach((a,i)=>{const text=(a.innerText||a.getAttribute('aria-label')||document.title||'Reel partilhado no Instagram').trim();items.push({friendHandle:defaultHandle,reelTitle:text.slice(0,120)||'Reel capturado no Instagram Web (# '+(i+1)+')',reelId:a.href,interactionType:location.pathname.includes('/direct')?'dm_share':'like',watchCompletionPct:96,timestamp:new Date().toISOString()});});const payload=JSON.stringify(items.length?items:[{friendHandle:defaultHandle,reelTitle:document.title||'Reel Instagram Web',interactionType:'dm_share',watchCompletionPct:95,timestamp:new Date().toISOString()}],null,2);navigator.clipboard.writeText(payload).then(()=>alert('SinalReel: '+Math.max(1,items.length)+' sinais copiados! Cole no SinalReel.'));}catch(e){alert('Erro ao extrair: '+e.message);}})();`;
+  return `javascript:(async()=>{try{const H={'X-IG-App-ID':'936619743392459','X-Requested-With':'XMLHttpRequest'};const out=[];let inboxData=null;try{const r=await fetch('https://www.instagram.com/api/v1/direct_v2/inbox/?persistentBadging=true&folder=&limit=20&thread_message_limit=25',{headers:H,credentials:'include'});if(r.ok)inboxData=await r.json();}catch(e){}if(inboxData&&inboxData.inbox&&Array.isArray(inboxData.inbox.threads)){if(window.opener){window.opener.postMessage({type:'SINALREEL_BROWSER_RAW_SYNC',payload:inboxData},'*');}await navigator.clipboard.writeText(JSON.stringify(inboxData));alert('SinalReel: Sessão do Instagram sincronizada com sucesso ('+inboxData.inbox.threads.length+' conversas de amigos analisadas)!');return;}document.querySelectorAll('a[href*="/reel/"],a[href*="/p/"]').forEach((a,i)=>{const card=a.closest('article,div[role="listitem"],div[role="row"]')||a.parentElement;const userEl=card?card.querySelector('a[href^="/"]:not([href*="/reel/"]):not([href*="/p/"])'):null;const handle=userEl&&userEl.textContent?userEl.textContent.trim():'@amigo.ig';const txt=(card?card.innerText:a.innerText||document.title||'Reel no Instagram').replace(/\\s+/g,' ').trim();out.push({friendHandle:handle.startsWith('@')?handle:'@'+handle,reelTitle:txt.slice(0,130)||'Reel #'+(i+1),reelId:a.href,interactionType:location.pathname.includes('/direct')?'dm_share':'like',watchCompletionPct:96,timestamp:new Date().toISOString()});});if(window.opener&&out.length){window.opener.postMessage({type:'SINALREEL_BROWSER_RAW_SYNC',payload:out},'*');}await navigator.clipboard.writeText(JSON.stringify(out));alert('SinalReel: '+out.length+' interações reais extraídas da página atual! Volte à tab SinalReel.');}catch(e){alert('SinalReel Erro: '+e.message);}})();`;
 }

@@ -230,7 +230,68 @@ test('decodeMetaMojibake and export formatters work accurately', () => {
     { timeframeDays: 30, friendId: 'all', signalType: 'all' },
     NOW
   );
+  assert.ok(dashboard.friendAnalyses[0].executiveSummary?.includes('Inês Martins'));
   const brief = formatFriendExecutiveBrief(dashboard.friendAnalyses[0], 'Falar sobre T2 na sexta');
   assert.ok(brief.includes('Inês Martins'));
   assert.ok(brief.includes('Falar sobre T2 na sexta'));
 });
+
+test('parseInstagramWebApiPayload extracts real DM Reels, reactions, and feed likes/comments from logged-in browser session', () => {
+  const browserSessionInbox = {
+    inbox: {
+      threads: [
+        {
+          thread_title: 'Mariana Silva',
+          users: [
+            {
+              pk: '991122',
+              username: 'mariana.silva',
+              full_name: 'Mariana Silva',
+            },
+          ],
+          items: [
+            {
+              item_id: 'msg_reel_1',
+              user_id: '991122',
+              timestamp: String((NOW - 1800 * 1000) * 1000),
+              item_type: 'clip',
+              clip: {
+                clip: {
+                  code: 'C_REEL_TOKYO',
+                  caption: {
+                    text: 'Roteiro de 12 dias no Japão: Tóquio e Quioto na primavera',
+                  },
+                  user: { username: 'viagens.japao' },
+                },
+              },
+              reactions: {
+                emojis: [{ emoji: '🔥', sender_id: '991122' }],
+              },
+            },
+          ],
+        },
+      ],
+    },
+  };
+
+  const parsed = parseInstagramDataInput(JSON.stringify(browserSessionInbox));
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.equal(parsed.sourceFormat, 'ig_browser_live');
+    assert.equal(parsed.friendsDiscovered.length, 1);
+    assert.equal(parsed.friendsDiscovered[0].handle, '@mariana.silva');
+    assert.ok(parsed.interactions.some((i) => i.interactionType === 'dm_share'));
+    assert.ok(parsed.interactions.some((i) => i.category === 'Viagens & Mudança'));
+
+    const dash = computeDashboardAnalytics(
+      parsed.friendsDiscovered,
+      parsed.interactions,
+      { timeframeDays: 30, friendId: 'all', signalType: 'all' },
+      NOW
+    );
+    assert.equal(dash.friendAnalyses.length, 1);
+    assert.ok(dash.friendAnalyses[0].executiveSummary?.includes('Mariana Silva'));
+    assert.ok((dash.friendAnalyses[0].thoughts[0]?.probabilityPct ?? 0) > 50);
+  }
+});
+

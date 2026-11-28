@@ -183,34 +183,70 @@ export function OverviewView({
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500">Interesse Emergente Líder</p>
-          <p
-            className="text-sm font-semibold text-slate-900 mt-2 leading-snug"
-            title={analytics.topEmergingTopic.topic}
-          >
-            {analytics.topEmergingTopic.topic}
-          </p>
-          <p className="text-xs font-mono tabular-nums text-teal-700 mt-1.5">
-            {analytics.topEmergingTopic.probabilityPct}% prob.
-            <span aria-hidden="true" className="mx-1.5 text-slate-300">
-              ·
-            </span>
-            {analytics.topEmergingTopic.growthDeltaPct >= 0
-              ? `+${analytics.topEmergingTopic.growthDeltaPct}%`
-              : `${analytics.topEmergingTopic.growthDeltaPct}%`}{' '}
-            crescimento
-          </p>
+          {analytics.totalInteractions === 0 ? (
+            <>
+              <p className="text-sm font-semibold text-slate-400 mt-2 leading-snug">
+                Aguardando sessão
+              </p>
+              <p className="text-xs font-mono tabular-nums text-slate-400 mt-1.5">
+                0% prob. · 0% crescimento
+              </p>
+            </>
+          ) : (
+            <>
+              <p
+                className="text-sm font-semibold text-slate-900 mt-2 leading-snug"
+                title={analytics.topEmergingTopic.topic}
+              >
+                {analytics.topEmergingTopic.topic}
+              </p>
+              <p className="text-xs font-mono tabular-nums text-teal-700 mt-1.5">
+                {analytics.topEmergingTopic.probabilityPct}% prob.
+                <span aria-hidden="true" className="mx-1.5 text-slate-300">
+                  ·
+                </span>
+                {analytics.topEmergingTopic.growthDeltaPct >= 0
+                  ? `+${analytics.topEmergingTopic.growthDeltaPct}%`
+                  : `${analytics.topEmergingTopic.growthDeltaPct}%`}{' '}
+                crescimento
+              </p>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Empty state fallback when filters return 0 */}
-      {analytics.totalInteractions === 0 ? (
+      {/* Empty state: either no Instagram session connected yet, or active filters match 0 items */}
+      {friends.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center flex flex-col items-center gap-4">
+          <div className="max-w-lg flex flex-col gap-2">
+            <h2 className="text-lg font-semibold text-slate-900">
+              Ligue a sua sessão do Instagram no browser para iniciar a análise real
+            </h2>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Esta aplicação não apresenta dados de teste nem perfis fictícios. Conecte a sessão do
+              Instagram onde já iniciou sessão no seu navegador para ler automaticamente os Reels,
+              comentários, gostos e partilhas por DM dos seus amigos e calcular suposições
+              probabilísticas baseadas no que sabe sobre cada pessoa.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 mt-1">
+            <button
+              type="button"
+              onClick={onOpenConnect}
+              className="px-5 py-2.5 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-fast"
+            >
+              Ligar Sessão do Instagram no Browser
+            </button>
+          </div>
+        </div>
+      ) : analytics.totalInteractions === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-10 text-center flex flex-col items-center gap-3">
           <p className="text-base font-semibold text-slate-900">
             Nenhuma interação encontrada para os filtros selecionados
           </p>
           <p className="text-sm text-slate-500 max-w-md">
-            Alargue a janela temporal para 30 ou 90 dias, limpe o filtro de sinal ou importe novos
-            registos da sua conta Instagram.
+            Alargue a janela temporal para 30 ou 90 dias, limpe o filtro de sinal ou sincronize
+            novos registos da sua sessão do Instagram.
           </p>
           <div className="flex items-center gap-3 mt-2">
             <button
@@ -227,7 +263,7 @@ export function OverviewView({
               onClick={onOpenConnect}
               className="px-4 py-2 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 transition-fast"
             >
-              Importar dados Instagram
+              Sincronizar Sessão Instagram
             </button>
           </div>
         </div>
