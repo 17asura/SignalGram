@@ -80,10 +80,7 @@ export function ConnectModal({
     }
   };
 
-  const appOrigin =
-    typeof window !== 'undefined' ? window.location.origin : '';
-  const consoleScript = getInstagramWebExtractorScript(appOrigin, false);
-  const bookmarkletHref = getInstagramWebExtractorScript(appOrigin, true);
+  const consoleScript = getInstagramWebExtractorScript();
 
   const handleCopyBookmarklet = async () => {
     try {
@@ -97,7 +94,33 @@ export function ConnectModal({
 
   const handleOpenInstagramTab = () => {
     void handleCopyBookmarklet();
-    window.open('https://www.instagram.com/direct/inbox/', 'signalgram_ig_live', 'width=1100,height=800');
+    window.open('https://www.instagram.com/', 'signalgram_ig_live', 'width=1150,height=820');
+  };
+
+  const handlePasteAndSyncClipboard = async () => {
+    setImportError(null);
+    setImportSuccess(null);
+    try {
+      const clipText = await navigator.clipboard.readText();
+      if (!clipText || !clipText.trim()) {
+        setImportError('A área de transferência está vazia. Execute primeiro o conector na aba do Instagram.');
+        return;
+      }
+      const result = parseInstagramDataInput(clipText);
+      if (!result.ok) {
+        setRawInput(clipText);
+        setImportError(result.error);
+        return;
+      }
+      onImportParsedData(result.interactions, result.friendsDiscovered);
+      setImportSuccess(
+        `Sincronizados ${result.friendsDiscovered.length} amigos e ${result.interactions.length} interações reais (Reels, gostos, comentários e DMs).`
+      );
+    } catch {
+      setImportError(
+        'O navegador pediu permissão para ler a área de transferência. Cole (Ctrl+V) na caixa da secção 2 abaixo e clique em Sincronizar Dados Reais.'
+      );
+    }
   };
 
   const handleBrowserSessionSubmit = async (e: FormEvent) => {
@@ -299,43 +322,26 @@ export function ConnectModal({
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="max-w-lg flex flex-col gap-1.5">
                   <p className="text-xs font-semibold text-slate-900">
-                    Opção A — Ponte Direta na Aba do Browser (Sincronização Automática em Tempo Real)
+                    Opção A — Ponte Direta na Aba do Browser (Reels, Republicações, Gostos, Comentários e DMs)
                   </p>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    <strong>Modo 1 (Sem abrir a Consola F12):</strong> Arraste o botão{' '}
-                    <a
-                      href={bookmarkletHref}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        void handleCopyBookmarklet();
-                      }}
-                      title="Arraste este botão para a barra de favoritos do seu browser"
-                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-indigo-100 text-indigo-800 border border-indigo-300 rounded cursor-grab"
-                    >
-                      Sincronizar SignalGram
-                    </a>{' '}
-                    para a barra de favoritos do seu browser. Depois abra o{' '}
-                    <code className="font-mono">instagram.com</code> e clique nesse favorito!
-                  </p>
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    <strong>Modo 2 (Via Consola F12):</strong> Clique em{' '}
-                    <strong>Abrir Instagram Web (Copia Conector)</strong>. Na janela do Instagram,
-                    prima <kbd className="font-mono bg-white border border-slate-200 px-1 rounded">F12</kbd>{' '}
-                    &gt; <strong>Console</strong>, clique no fundo da consola onde está o cursor{' '}
+                    1. Clique em <strong>Abrir Instagram Web (Copia Conector)</strong>. 2. Na janela
+                    do Instagram, prima{' '}
+                    <kbd className="font-mono bg-white border border-slate-200 px-1 rounded">F12</kbd>{' '}
+                    &gt; <strong>Console</strong>, clique junto ao cursor{' '}
                     <code className="font-mono">&gt;</code>, cole (<kbd className="font-mono">Ctrl+V</kbd>) e
-                    carregue em <kbd className="font-mono">Enter</kbd>. os dados chegam aqui
-                    automaticamente!
+                    carregue em <kbd className="font-mono">Enter</kbd>.
                   </p>
-                  <p className="text-[11px] text-slate-500 bg-white border border-slate-200 rounded px-2.5 py-1.5">
-                    <strong>Nota sobre erros vermelhos no F12:</strong> Se vir erros como{' '}
-                    <code className="font-mono">Invalid flags supplied to RegExp constructor 'item'</code>{' '}
-                    ou <code className="font-mono">Failed to apply filter /marketplace/item</code> ao
-                    abrir o F12, <strong>ignore-os</strong> — são apenas erros internos da sua
-                    extensão de AdBlock no site do Instagram. Basta colar o conector no cursor{' '}
-                    <code className="font-mono">&gt;</code> no fundo da consola e premir Enter.
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    O conector lê os <strong>amigos que segue</strong>, os{' '}
+                    <strong>Reels publicados/republicados</strong> por eles, os{' '}
+                    <strong>gostos</strong>, <strong>comentários</strong> e <strong>partilhas</strong>{' '}
+                    (respeitando a política CSP do Instagram), envia-os diretamente para esta aba ou
+                    copia-os automaticamente para clicar em{' '}
+                    <strong>Importar da Área de Transferência (1-Clique)</strong>.
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 pt-1 w-full">
                   <button
                     type="button"
                     onClick={handleOpenInstagramTab}
@@ -360,6 +366,14 @@ export function ConnectModal({
                         Copiar Conector Direto
                       </>
                     )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePasteAndSyncClipboard}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-teal-700 text-white rounded-lg hover:bg-teal-800 transition-fast whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                    Importar da Área de Transferência (1-Clique)
                   </button>
                 </div>
               </div>

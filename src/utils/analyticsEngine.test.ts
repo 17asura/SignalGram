@@ -295,3 +295,75 @@ test('parseInstagramWebApiPayload extracts real DM Reels, reactions, and feed li
   }
 });
 
+test('parseInstagramWebApiPayload extracts friend Reels, reposts, likes, and comments even when DM inbox is empty', () => {
+  const zeroDmBrowserBundle = {
+    following_users: [
+      {
+        pk: '101',
+        username: 'pedro.invest',
+        full_name: 'Pedro Gonçalves',
+      },
+      {
+        pk: '102',
+        username: 'carla.run',
+        full_name: 'Carla Mendes',
+      },
+    ],
+    friend_feeds: [
+      {
+        friend: {
+          pk: '101',
+          username: 'pedro.invest',
+          full_name: 'Pedro Gonçalves',
+        },
+        items: [
+          {
+            id: 'reel_pedro_1',
+            code: 'C_PEDRO_ETF',
+            taken_at: Math.floor((NOW - 3600 * 1000) / 1000),
+            caption: {
+              text: 'Estratégia de investimento em ETFs S&P500 e crédito habitação 2027',
+            },
+            user: {
+              pk: '101',
+              username: 'pedro.invest',
+              full_name: 'Pedro Gonçalves',
+            },
+            facepile_top_likers: [
+              {
+                pk: '102',
+                username: 'carla.run',
+                full_name: 'Carla Mendes',
+              },
+            ],
+            preview_comments: [
+              {
+                pk: 'c_1',
+                text: 'Excelente análise! Também estou a simular comprar casa este ano.',
+                created_at: Math.floor((NOW - 1800 * 1000) / 1000),
+                user: {
+                  pk: '102',
+                  username: 'carla.run',
+                  full_name: 'Carla Mendes',
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const parsed = parseInstagramDataInput(JSON.stringify(zeroDmBrowserBundle));
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.equal(parsed.sourceFormat, 'ig_browser_live');
+    assert.equal(parsed.friendsDiscovered.length, 2);
+    assert.ok(parsed.interactions.some((i) => i.friendHandle === '@pedro.invest' && i.interactionType === 'dm_share'));
+    assert.ok(parsed.interactions.some((i) => i.friendHandle === '@carla.run' && i.interactionType === 'like'));
+    assert.ok(parsed.interactions.some((i) => i.friendHandle === '@carla.run' && i.interactionType === 'comment'));
+    assert.ok(parsed.interactions.every((i) => i.category === 'Finanças & Imobiliário'));
+  }
+});
+
+

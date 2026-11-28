@@ -468,7 +468,10 @@ export default function App() {
       let friendsCount = 0;
       if (data.rawInboxPayload && typeof data.rawInboxPayload === 'object') {
         const parsed = parseInstagramWebApiPayload(data.rawInboxPayload);
-        if (parsed && parsed.interactions.length > 0) {
+        if (
+          parsed &&
+          (parsed.interactions.length > 0 || parsed.friendsDiscovered.length > 0)
+        ) {
           handleImportParsedData(parsed.interactions, parsed.friendsDiscovered);
           importedCount = parsed.interactions.length;
           friendsCount = parsed.friendsDiscovered.length;
@@ -479,9 +482,9 @@ export default function App() {
       return {
         ok: true,
         message:
-          importedCount > 0
-            ? `Sessão do Instagram ligada (${data.user?.username ?? '@instagram'}). ${importedCount} interações reais e ${friendsCount} amigos sincronizados.`
-            : `Sessão do Instagram ligada (${data.user?.username ?? '@instagram'}).`,
+          importedCount > 0 || friendsCount > 0
+            ? `Sessão do Instagram ligada (${data.user?.username ?? '@instagram'}). ${friendsCount} amigos e ${importedCount} interações reais (Reels, gostos, comentários e DMs) sincronizados.`
+            : `Sessão do Instagram ligada (${data.user?.username ?? '@instagram'}). Para extrair ainda mais Reels e gostos diretamente da sua página ativa, use também o Conector Direto acima.`,
       };
     } catch {
       return {

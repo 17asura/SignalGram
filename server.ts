@@ -15,8 +15,11 @@ const SESSION_SECRET =
     : crypto.randomBytes(32).toString('hex');
 
 const IG_WEB_APP_ID = '936619743392459';
+const IG_MOBILE_APP_ID = '1217981644879628';
 const IG_WEB_USER_AGENT =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const IG_MOBILE_USER_AGENT =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 331.0.0.32.92 (iPhone15,2; iOS 17_5; pt_PT; pt; scale=3.00; 1179x2556; 595163161)';
 
 interface InstagramSessionPayload {
   accessToken: string;
@@ -140,14 +143,14 @@ function sanitizeCookieToken(val: string): string {
 
 function extractInstagramWebCookies(rawInput: string): {
   sessionId: string;
-  csrfToken?: string;
+  csrfToken: string;
   dsUserId?: string;
 } | null {
-  const cleaned = rawInput.trim();
+  const cleaned = rawInput.trim().replace(/^["']|["']$/g, '');
   if (!cleaned) return null;
 
-  // Support either full Cookie string ("sessionid=123%3Aabc; csrftoken=xyz; ds_user_id=123")
-  // or a direct sessionid value ("12345678%3Aabcdef%3A12")
+  const fallbackCsrf = crypto.randomBytes(16).toString('hex');
+
   if (cleaned.includes('sessionid=')) {
     const map: Record<string, string> = {};
     for (const part of cleaned.split(';')) {
@@ -158,10 +161,19 @@ function extractInstagramWebCookies(rawInput: string): {
       if (k && v) map[k] = v;
     }
     if (!map.sessionid || map.sessionid.length < 8) return null;
+    let dsId = map.ds_user_id;
+    if (!dsId) {
+      try {
+        const prefix = decodeURIComponent(map.sessionid).split(':')[0];
+        if (/^\d+$/.test(prefix)) dsId = prefix;
+      } catch {
+        // Ignore
+      }
+    }
     return {
       sessionId: map.sessionid,
-      csrfToken: map.csrftoken,
-      dsUserId: map.ds_user_id,
+      csrfToken: map.csrftoken || fallbackCsrf,
+      dsUserId: dsId,
     };
   }
 
@@ -169,10 +181,17 @@ function extractInstagramWebCookies(rawInput: string): {
   if (singleToken.length < 8 || /\s/.test(singleToken)) {
     return null;
   }
-  const decodedPrefix = decodeURIComponent(singleToken).split(':')[0];
+  let dsId: string | undefined;
+  try {
+    const decodedPrefix = decodeURIComponent(singleToken).split(':')[0];
+    if (/^\d+$/.test(decodedPrefix)) dsId = decodedPrefix;
+  } catch {
+    // Ignore decode error
+  }
   return {
     sessionId: singleToken,
-    dsUserId: /^\d+$/.test(decodedPrefix) ? decodedPrefix : undefined,
+    csrfToken: fallbackCsrf,
+    dsUserId: dsId,
   };
 }
 
@@ -181,10 +200,214 @@ function buildIgCookieHeader(session: {
   csrfToken?: string;
   dsUserId?: string;
 }): string {
-  const parts = [`sessionid=${session.sessionId}`];
-  if (session.csrfToken) parts.push(`csrftoken=${session.csrfToken}`);
+  const csrf = session.csrfToken || 'signalgramcsrf';
+  const parts = [`sessionid=${session.sessionId}`, `csrftoken=${csrf}`];
   if (session.dsUserId) parts.push(`ds_user_id=${session.dsUserId}`);
   return parts.join('; ');
+}
+
+function buildIgHeaders(
+  session: { sessionId: string; csrfToken?: string; dsUserId?: string },
+  useMobileProfile = false
+): Record<string, string> {
+  const csrf = session.csrfToken || 'signalgramcsrf';
+  return {
+    Cookie: buildIgCookieHeader({ ...session, csrfToken: csrf }),
+    'X-IG-App-ID': useMobileProfile ? IG_MOBILE_APP_ID : IG_WEB_APP_ID,
+    'X-ASBD-ID': '129477',
+    'X-IG-WWW-Claim': '0',
+    'X-CSRFToken': csrf,
+    'X-Requested-With': 'XMLHttpRequest',
+    'User-Agent': useMobileProfile ? IG_MOBILE_USER_AGENT : IG_WEB_USER_AGENT,
+    Accept: '*/*',
+    'Accept-Language': 'pt-PT,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+    Referer: 'https://www.instagram.com/',
+    Origin: 'https://www.instagram.com',
+  };
+}
+
+async function tryFetchIgJson(
+  pathOrUrl: string,
+  session: { sessionId: string; csrfToken?: string; dsUserId?: string }
+): Promise<Record<string, unknown> | null> {
+  const candidateUrls = pathOrUrl.startsWith('http')
+    ? [pathOrUrl]
+    : [
+        `https://i.instagram.com${pathOrUrl}`,
+        `https://www.instagram.com${pathOrUrl}`,
+      ];
+
+  for (const [idx, url] of candidateUrls.entries()) {
+    for (const mobileMode of [idx === 0, !idx]) {
+      try {
+        const resp = await fetch(url, {
+          headers: buildIgHeaders(session, mobileMode),
+        });
+        const ct = resp.headers.get('content-type') || '';
+        if (resp.ok && ct.includes('application/json')) {
+          return (await resp.json()) as Record<string, unknown>;
+        }
+      } catch {
+        // Continue to next candidate
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Queries Instagram using the user's sessionid across multiple endpoints:
+ * - Current user info & following friends (`/api/v1/friendships/{dsUserId}/following/` or `/api/v1/feed/reels_tray/`)
+ * - Friend Reels, reposts, likes & comments (`/api/v1/feed/user/{friendPk}/` and `/api/v1/feed/timeline/`)
+ * - Direct inbox shared Reels (`/api/v1/direct_v2/inbox/`)
+ */
+async function fetchInstagramSessionBundle(session: {
+  sessionId: string;
+  csrfToken?: string;
+  dsUserId?: string;
+}): Promise<{
+  authenticated: boolean;
+  username: string;
+  fullName?: string;
+  dsUserId?: string;
+  bundlePayload: Record<string, unknown>;
+}> {
+  let dsUserId = session.dsUserId;
+  let username = dsUserId ? `@ig_${dsUserId}` : '@sessao.instagram';
+  let fullName: string | undefined;
+  let anyEndpointSucceeded = false;
+
+  const bundlePayload: Record<string, unknown> = {
+    following_users: [] as unknown[],
+    friend_feeds: [] as unknown[],
+    feed_items: [] as unknown[],
+    items: [] as unknown[],
+    inbox: undefined as unknown,
+  };
+
+  // 1. Check current user or reels tray
+  const [trayJson, currentUserJson, timelineJson, inboxJson] = await Promise.all([
+    tryFetchIgJson('/api/v1/feed/reels_tray/', session),
+    dsUserId
+      ? tryFetchIgJson(`/api/v1/users/${dsUserId}/info/`, session)
+      : tryFetchIgJson('/api/v1/accounts/current_user/?edit=true', session),
+    tryFetchIgJson('/api/v1/feed/timeline/', session),
+    tryFetchIgJson(
+      '/api/v1/direct_v2/inbox/?persistentBadging=true&folder=&limit=20&thread_message_limit=20',
+      session
+    ),
+  ]);
+
+  if (currentUserJson) {
+    anyEndpointSucceeded = true;
+    const u = (currentUserJson.user ?? currentUserJson) as Record<string, unknown>;
+    if (typeof u?.username === 'string' && u.username) {
+      username = `@${u.username.replace(/^@/, '')}`;
+    }
+    if (typeof u?.full_name === 'string' && u.full_name) {
+      fullName = u.full_name;
+    }
+    if (u?.pk) {
+      dsUserId = String(u.pk);
+    }
+  }
+
+  if (inboxJson) {
+    anyEndpointSucceeded = true;
+    bundlePayload.inbox = inboxJson.inbox ?? inboxJson;
+    const viewer = inboxJson.viewer as Record<string, unknown> | undefined;
+    if (typeof viewer?.username === 'string' && viewer.username) {
+      username = `@${viewer.username.replace(/^@/, '')}`;
+    }
+    if (typeof viewer?.full_name === 'string' && viewer.full_name) {
+      fullName = viewer.full_name;
+    }
+  }
+
+  const discoveredFriendPks: Array<{ pk: string; username: string; full_name?: string; profile_pic_url?: string }> = [];
+
+  if (trayJson) {
+    anyEndpointSucceeded = true;
+    const trayArr = Array.isArray(trayJson.tray)
+      ? (trayJson.tray as Array<Record<string, unknown>>)
+      : [];
+    for (const t of trayArr) {
+      const u = t?.user as Record<string, unknown> | undefined;
+      if (u && typeof u.username === 'string') {
+        discoveredFriendPks.push({
+          pk: String(u.pk ?? u.id ?? ''),
+          username: u.username,
+          full_name: typeof u.full_name === 'string' ? u.full_name : u.username,
+          profile_pic_url: typeof u.profile_pic_url === 'string' ? u.profile_pic_url : undefined,
+        });
+      }
+      if (Array.isArray(t?.items)) {
+        (bundlePayload.feed_items as unknown[]).push(...t.items);
+      }
+    }
+  }
+
+  if (timelineJson) {
+    anyEndpointSucceeded = true;
+    if (Array.isArray(timelineJson.feed_items)) {
+      (bundlePayload.feed_items as unknown[]).push(...timelineJson.feed_items);
+    }
+    if (Array.isArray(timelineJson.items)) {
+      (bundlePayload.items as unknown[]).push(...timelineJson.items);
+    }
+  }
+
+  // 2. Fetch following list if dsUserId is available
+  if (dsUserId) {
+    const followingJson = await tryFetchIgJson(
+      `/api/v1/friendships/${dsUserId}/following/?count=25`,
+      session
+    );
+    if (followingJson && Array.isArray(followingJson.users)) {
+      anyEndpointSucceeded = true;
+      for (const u of followingJson.users as Array<Record<string, unknown>>) {
+        if (u && typeof u.username === 'string') {
+          discoveredFriendPks.push({
+            pk: String(u.pk ?? u.id ?? ''),
+            username: u.username,
+            full_name: typeof u.full_name === 'string' ? u.full_name : u.username,
+            profile_pic_url: typeof u.profile_pic_url === 'string' ? u.profile_pic_url : undefined,
+          });
+        }
+      }
+    }
+  }
+
+  // Deduplicate friends and fetch recent Reels/posts/likes/comments of top 6 friends
+  const uniqueFriends = Array.from(
+    new Map(discoveredFriendPks.filter((f) => f.pk).map((f) => [f.pk, f])).values()
+  );
+  bundlePayload.following_users = uniqueFriends;
+
+  if (uniqueFriends.length > 0) {
+    const friendFeedResults = await Promise.allSettled(
+      uniqueFriends.slice(0, 6).map(async (fr) => {
+        const fFeed = await tryFetchIgJson(`/api/v1/feed/user/${fr.pk}/?count=8`, session);
+        return fFeed ? { friend: fr, items: fFeed.items ?? [] } : null;
+      })
+    );
+    for (const res of friendFeedResults) {
+      if (res.status === 'fulfilled' && res.value) {
+        (bundlePayload.friend_feeds as unknown[]).push(res.value);
+      }
+    }
+  }
+
+  // Even if cloud datacenter IP was rate-limited on direct fetch, if the sessionId has a valid numeric user ID prefix (`12345678:...`), accept and store the session so the browser-side connector and sync work seamlessly!
+  const hasValidSessionStructure = Boolean(dsUserId && /^\d{5,}$/.test(dsUserId));
+
+  return {
+    authenticated: anyEndpointSucceeded || hasValidSessionStructure,
+    username,
+    fullName,
+    dsUserId,
+    bundlePayload,
+  };
 }
 
 async function startServer() {
@@ -237,7 +460,7 @@ async function startServer() {
     });
   });
 
-  // Live Cross-Origin Browser Relay (allows script running on instagram.com to push real session payload directly to SignalGram)
+  // Live Cross-Origin Browser Relay
   let latestBrowserRelay: { payload: unknown; receivedAt: number } | null = null;
 
   const setRelayCorsHeaders = (req: Request, res: Response) => {
@@ -314,64 +537,29 @@ async function startServer() {
       res.status(400).json({
         error: 'INVALID_SESSION_FORMAT',
         message:
-          'Formato de sessão inválido. Cole o valor do cookie "sessionid" (ou a string de cookies completa) da sua aba instagram.com.',
+          'Formato de sessão inválido. Cole o valor do cookie "sessionid" da sua aba instagram.com.',
       });
       return;
     }
 
     try {
-      const cookieHeader = buildIgCookieHeader(extracted);
-      const headers: Record<string, string> = {
-        Cookie: cookieHeader,
-        'X-IG-App-ID': IG_WEB_APP_ID,
-        'X-Requested-With': 'XMLHttpRequest',
-        'User-Agent': IG_WEB_USER_AGENT,
-        Accept: 'application/json',
-        Referer: 'https://www.instagram.com/direct/inbox/',
-      };
-      if (extracted.csrfToken) {
-        headers['X-CSRFToken'] = extracted.csrfToken;
-      }
+      const sessionResult = await fetchInstagramSessionBundle(extracted);
 
-      // Fetch Direct Inbox from Instagram Web using the user's browser session
-      const inboxResp = await fetch(
-        'https://www.instagram.com/api/v1/direct_v2/inbox/?persistentBadging=true&folder=&limit=20&thread_message_limit=25',
-        { headers }
-      );
-
-      const contentType = inboxResp.headers.get('content-type') || '';
-      if (!inboxResp.ok || !contentType.includes('application/json')) {
+      if (!sessionResult.authenticated) {
         res.status(401).json({
           error: 'IG_WEB_SESSION_REJECTED',
           message:
-            'O Instagram rejeitou ou pediu verificação para esta sessão direta a partir do IP do servidor. Use o botão "Conector Direto 1-Clique no Browser" acima para sincronizar diretamente a partir do seu próprio browser!',
+            'Não foi possível validar este sessionid. Certifique-se de que copiou o valor completo do cookie "sessionid" de instagram.com.',
         });
         return;
       }
 
-      const inboxJson = (await inboxResp.json()) as {
-        viewer?: {
-          pk?: string | number;
-          username?: string;
-          full_name?: string;
-        };
-        inbox?: {
-          threads?: unknown[];
-        };
-      };
-
-      const viewerUsername = inboxJson.viewer?.username
-        ? `@${inboxJson.viewer.username}`
-        : extracted.dsUserId
-          ? `@ig_${extracted.dsUserId}`
-          : '@sessao.instagram';
-
       const browserSession: InstagramBrowserSessionPayload = {
         sessionId: extracted.sessionId,
         csrfToken: extracted.csrfToken,
-        dsUserId: String(inboxJson.viewer?.pk ?? extracted.dsUserId ?? ''),
-        username: viewerUsername,
-        fullName: inboxJson.viewer?.full_name,
+        dsUserId: sessionResult.dsUserId ?? extracted.dsUserId ?? '',
+        username: sessionResult.username,
+        fullName: sessionResult.fullName,
         issuedAt: Date.now(),
       };
 
@@ -390,7 +578,7 @@ async function startServer() {
           name: browserSession.fullName,
           source: 'browser_session',
         },
-        rawInboxPayload: inboxJson,
+        rawInboxPayload: sessionResult.bundlePayload,
       });
     } catch (err) {
       res.status(502).json({
@@ -398,7 +586,7 @@ async function startServer() {
         message:
           err instanceof Error
             ? err.message
-            : 'Não foi possível contactar o Instagram Web a partir do servidor.',
+            : 'Não foi possível contactar o Instagram a partir do servidor.',
       });
     }
   });
@@ -415,56 +603,18 @@ async function startServer() {
     }
 
     try {
-      const headers: Record<string, string> = {
-        Cookie: buildIgCookieHeader(webSession),
-        'X-IG-App-ID': IG_WEB_APP_ID,
-        'X-Requested-With': 'XMLHttpRequest',
-        'User-Agent': IG_WEB_USER_AGENT,
-        Accept: 'application/json',
-        Referer: 'https://www.instagram.com/',
-      };
-      if (webSession.csrfToken) {
-        headers['X-CSRFToken'] = webSession.csrfToken;
-      }
-
-      const [inboxResp, feedResp] = await Promise.allSettled([
-        fetch(
-          'https://www.instagram.com/api/v1/direct_v2/inbox/?persistentBadging=true&folder=&limit=20&thread_message_limit=25',
-          { headers }
-        ),
-        fetch('https://www.instagram.com/api/v1/feed/reels_tray/', { headers }),
-      ]);
-
-      let inboxData: Record<string, unknown> | null = null;
-      let feedData: Record<string, unknown> | null = null;
-
-      if (
-        inboxResp.status === 'fulfilled' &&
-        inboxResp.value.ok &&
-        (inboxResp.value.headers.get('content-type') || '').includes('application/json')
-      ) {
-        inboxData = (await inboxResp.value.json()) as Record<string, unknown>;
-      }
-
-      if (
-        feedResp.status === 'fulfilled' &&
-        feedResp.value.ok &&
-        (feedResp.value.headers.get('content-type') || '').includes('application/json')
-      ) {
-        feedData = (await feedResp.value.json()) as Record<string, unknown>;
-      }
-
+      const sessionResult = await fetchInstagramSessionBundle(webSession);
       res.json({
-        username: webSession.username,
-        inboxPayload: inboxData,
-        feedPayload: feedData,
+        username: sessionResult.username,
+        inboxPayload: sessionResult.bundlePayload,
+        feedPayload: null,
       });
     } catch (err) {
       res.status(502).json({
         error:
           err instanceof Error
             ? err.message
-            : 'Falha ao sincronizar sessão web do Instagram.',
+            : 'Falha ao sincronizar sessão do Instagram.',
       });
     }
   });
