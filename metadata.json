@@ -1,0 +1,6 @@
+{
+  "name": "SinalReel — Inteligência de Interações Instagram",
+  "description": "Webapp analítica que liga a sua conta Instagram, analisa as interações dos seus amigos com Reels e estima em percentagens de probabilidade o que estão a pensar, planear e os seus interesses emergentes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
