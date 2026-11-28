@@ -80,18 +80,24 @@ export function ConnectModal({
     }
   };
 
+  const appOrigin =
+    typeof window !== 'undefined' ? window.location.origin : '';
+  const consoleScript = getInstagramWebExtractorScript(appOrigin, false);
+  const bookmarkletHref = getInstagramWebExtractorScript(appOrigin, true);
+
   const handleCopyBookmarklet = async () => {
     try {
-      await navigator.clipboard.writeText(getInstagramWebExtractorScript());
+      await navigator.clipboard.writeText(consoleScript);
       setCopiedBookmarklet(true);
-      setTimeout(() => setCopiedBookmarklet(false), 2500);
+      setTimeout(() => setCopiedBookmarklet(false), 3000);
     } catch {
       // Ignore clipboard failure
     }
   };
 
   const handleOpenInstagramTab = () => {
-    window.open('https://www.instagram.com/direct/inbox/', 'sinalreel_ig_live', 'width=1100,height=800');
+    void handleCopyBookmarklet();
+    window.open('https://www.instagram.com/direct/inbox/', 'signalgram_ig_live', 'width=1100,height=800');
   };
 
   const handleBrowserSessionSubmit = async (e: FormEvent) => {
@@ -291,14 +297,42 @@ export function ConnectModal({
             {/* Method 1A: 1-Click Live Browser Bridge */}
             <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-col gap-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="max-w-lg">
+                <div className="max-w-lg flex flex-col gap-1.5">
                   <p className="text-xs font-semibold text-slate-900">
-                    Opção A — Ponte Direta na Aba do Browser (Sincronização Automática)
+                    Opção A — Ponte Direta na Aba do Browser (Sincronização Automática em Tempo Real)
                   </p>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    1. Clique em <strong>Abrir Instagram Web</strong> (com a sua conta logada). 2.
-                    Execute o <strong>Conector Direto do Browser</strong> nessa aba: ele lê as suas
-                    conversas e Reels da sessão ativa e envia-os automaticamente para o SinalReel.
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    <strong>Modo 1 (Sem abrir a Consola F12):</strong> Arraste o botão{' '}
+                    <a
+                      href={bookmarkletHref}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        void handleCopyBookmarklet();
+                      }}
+                      title="Arraste este botão para a barra de favoritos do seu browser"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-indigo-100 text-indigo-800 border border-indigo-300 rounded cursor-grab"
+                    >
+                      Sincronizar SignalGram
+                    </a>{' '}
+                    para a barra de favoritos do seu browser. Depois abra o{' '}
+                    <code className="font-mono">instagram.com</code> e clique nesse favorito!
+                  </p>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    <strong>Modo 2 (Via Consola F12):</strong> Clique em{' '}
+                    <strong>Abrir Instagram Web (Copia Conector)</strong>. Na janela do Instagram,
+                    prima <kbd className="font-mono bg-white border border-slate-200 px-1 rounded">F12</kbd>{' '}
+                    &gt; <strong>Console</strong>, clique no fundo da consola onde está o cursor{' '}
+                    <code className="font-mono">&gt;</code>, cole (<kbd className="font-mono">Ctrl+V</kbd>) e
+                    carregue em <kbd className="font-mono">Enter</kbd>. os dados chegam aqui
+                    automaticamente!
+                  </p>
+                  <p className="text-[11px] text-slate-500 bg-white border border-slate-200 rounded px-2.5 py-1.5">
+                    <strong>Nota sobre erros vermelhos no F12:</strong> Se vir erros como{' '}
+                    <code className="font-mono">Invalid flags supplied to RegExp constructor 'item'</code>{' '}
+                    ou <code className="font-mono">Failed to apply filter /marketplace/item</code> ao
+                    abrir o F12, <strong>ignore-os</strong> — são apenas erros internos da sua
+                    extensão de AdBlock no site do Instagram. Basta colar o conector no cursor{' '}
+                    <code className="font-mono">&gt;</code> no fundo da consola e premir Enter.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -308,7 +342,7 @@ export function ConnectModal({
                     className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-fast whitespace-nowrap"
                   >
                     <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                    Abrir Instagram Web
+                    Abrir Instagram Web (Copia Conector)
                   </button>
                   <button
                     type="button"
@@ -318,7 +352,7 @@ export function ConnectModal({
                     {copiedBookmarklet ? (
                       <>
                         <Check className="w-3.5 h-3.5 text-teal-600" />
-                        Conector Copiado
+                        Conector Copiado!
                       </>
                     ) : (
                       <>

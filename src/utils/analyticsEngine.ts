@@ -604,7 +604,7 @@ export function formatFriendExecutiveBrief(
   const topEmerging = analysis.emergingInterests[0];
 
   const lines = [
-    `SinalReel — Dossier Probabilístico: ${analysis.friend.name} (${analysis.friend.handle})`,
+    `SignalGram — Dossier Probabilístico: ${analysis.friend.name} (${analysis.friend.handle})`,
     `Sinais analisados: ${analysis.totalInteractions} · Retenção média: ${analysis.avgWatchCompletionPct}% · Sinal dominante: ${SIGNAL_LABELS_PT[analysis.topSignalType]}`,
     '',
     topThought

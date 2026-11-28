@@ -237,6 +237,56 @@ async function startServer() {
     });
   });
 
+  // Live Cross-Origin Browser Relay (allows script running on instagram.com to push real session payload directly to SignalGram)
+  let latestBrowserRelay: { payload: unknown; receivedAt: number } | null = null;
+
+  const setRelayCorsHeaders = (req: Request, res: Response) => {
+    const origin = req.headers.origin;
+    if (
+      origin &&
+      (/^https:\/\/([a-z0-9-]+\.)?instagram\.com$/i.test(origin) ||
+        origin.endsWith('.run.app') ||
+        origin.includes('localhost'))
+    ) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
+  };
+
+  app.options('/api/instagram/browser-relay', (req, res) => {
+    setRelayCorsHeaders(req, res);
+    res.status(204).end();
+  });
+
+  app.post('/api/instagram/browser-relay', (req, res) => {
+    setRelayCorsHeaders(req, res);
+    const body = req.body as { payload?: unknown };
+    if (!body || !body.payload) {
+      res.status(400).json({ ok: false, error: 'Payload vazio.' });
+      return;
+    }
+    latestBrowserRelay = {
+      payload: body.payload,
+      receivedAt: Date.now(),
+    };
+    res.json({ ok: true, receivedAt: latestBrowserRelay.receivedAt });
+  });
+
+  app.get('/api/instagram/browser-relay/poll', (_req, res) => {
+    if (!latestBrowserRelay) {
+      res.json({ hasPayload: false });
+      return;
+    }
+    const data = latestBrowserRelay;
+    latestBrowserRelay = null; // Consume once
+    res.json({
+      hasPayload: true,
+      receivedAt: data.receivedAt,
+      payload: data.payload,
+    });
+  });
+
   // Direct Browser Session Connection (No Meta Developer API required)
   app.post('/api/instagram/web-session/connect', async (req, res) => {
     if (!isSameOriginMutation(req)) {
@@ -244,8 +294,14 @@ async function startServer() {
       return;
     }
 
-    const body = req.body as { sessionCookieInput?: unknown };
-    if (typeof body?.sessionCookieInput !== 'string') {
+    const body = req.body as { sessionCookie?: unknown; sessionCookieInput?: unknown };
+    const rawCookieInput =
+      typeof body?.sessionCookie === 'string'
+        ? body.sessionCookie
+        : typeof body?.sessionCookieInput === 'string'
+          ? body.sessionCookieInput
+          : '';
+    if (!rawCookieInput) {
       res.status(400).json({
         error: 'INVALID_SESSION_INPUT',
         message: 'Forneça o cookie de sessão (sessionid) do seu browser onde tem sessão iniciada no Instagram.',
@@ -253,7 +309,7 @@ async function startServer() {
       return;
     }
 
-    const extracted = extractInstagramWebCookies(body.sessionCookieInput);
+    const extracted = extractInstagramWebCookies(rawCookieInput);
     if (!extracted) {
       res.status(400).json({
         error: 'INVALID_SESSION_FORMAT',
@@ -849,7 +905,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`SinalReel server listening on http://localhost:${PORT}`);
+    console.log(`SignalGram server listening on http://localhost:${PORT}`);
   });
 }
 

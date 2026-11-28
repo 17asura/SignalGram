@@ -1,6 +1,6 @@
-# SinalReel — Inteligência Comportamental de Interações em Instagram Reels
+# SignalGram — Inteligência Comportamental de Interações em Instagram Reels
 
-**SinalReel** é uma aplicação web analítica que correlaciona e pondera as interações dos seus amigos com **Reels do Instagram** (partilhas por DM, guardados, replays, comentários e gostos) para estimar, em **percentagens de probabilidade**, o que estão a pensar, o que estão a planear nos próximos 30 a 90 dias e quais são os seus interesses emergentes.
+**SignalGram** é uma aplicação web analítica que correlaciona e pondera as interações dos seus amigos com **Reels do Instagram** (partilhas por DM, guardados, replays, comentários e gostos) para estimar, em **percentagens de probabilidade**, o que estão a pensar, o que estão a planear nos próximos 30 a 90 dias e quais são os seus interesses emergentes.
 
 ---
 
@@ -19,7 +19,7 @@
 2. **Ligação Direta à Sessão do Browser (Sem Depender da API da Meta — Zero Dados de Teste)**
    A aplicação **não contém dados de teste nem perfis de demonstração** — apenas são apresentados dados reais da conta que iniciou sessão no Instagram:
    - **Método Principal A — Ponte Direta no Browser (`window.opener.postMessage` + `/api/v1/direct_v2/inbox/`)**:
-     Abre o `instagram.com` onde já tem sessão iniciada no seu navegador e executa o conector direto que lê os Reels partilhados, comentários, reações e gostos de todos os seus amigos diretamente da sessão autenticada do browser e transmite-os automaticamente para o **SinalReel**.
+     Abre o `instagram.com` onde já tem sessão iniciada no seu navegador e executa o conector direto que lê os Reels partilhados, comentários, reações e gostos de todos os seus amigos diretamente da sessão autenticada do browser e transmite-os automaticamente para o **SignalGram**.
    - **Método Principal B — Ligação Contínua de Sessão do Browser (`/api/instagram/web-session/connect` & `/sync`)**:
      Conecta o cookie de sessão (`sessionid`) da sua sessão ativa no navegador através de um túnel seguro no servidor (`HttpOnly; Secure; SameSite=None; Partitioned`) para sincronizar continuamente `direct_v2/inbox` e `feed/reels_tray` sem necessitar de chaves da API de programador da Meta.
    - **Método Complementar — Ficheiros JSON/CSV (`messages/inbox/*/message_1.json`) & OAuth Opcional**:
@@ -110,4 +110,4 @@ npm run build
 1. No Instagram (Web ou App), aceda a **Centro de Contas > As tuas informações e permissões > Descarregar as tuas informações**.
 2. Escolha **Algumas das tuas informações**, selecione **Mensagens** (e opcionalmente *Gostos*, *Guardados* e *Comentários*) no formato **JSON**.
 3. Depois de descarregar o arquivo ZIP, extraia os ficheiros `your_instagram_activity/messages/inbox/<nome_do_amigo>/message_1.json`.
-4. No **SinalReel**, clique em **Ligar Instagram**, selecione um ou vários ficheiros `message_1.json` em simultâneo e clique em **Processar e Analisar Dados**.
+4. No **SignalGram**, clique em **Ligar Instagram**, selecione um ou vários ficheiros `message_1.json` em simultâneo e clique em **Processar e Analisar Dados**.

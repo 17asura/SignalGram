@@ -340,10 +340,57 @@ export default function App() {
     void fetchAccountStatus();
   }, [fetchAccountStatus]);
 
+  // Poll /api/instagram/browser-relay/poll so any script executed in instagram.com tab (even without window.opener) syncs automatically
+  useEffect(() => {
+    const checkRelay = async () => {
+      try {
+        const resp = await fetch('/api/instagram/browser-relay/poll');
+        if (!resp.ok) return;
+        const data = (await resp.json()) as {
+          hasPayload?: boolean;
+          payload?: unknown;
+        };
+        if (data.hasPayload && data.payload) {
+          const parsed = parseInstagramDataInput(
+            typeof data.payload === 'string'
+              ? data.payload
+              : JSON.stringify(data.payload)
+          );
+          if (parsed.ok) {
+            handleImportParsedData(parsed.interactions, parsed.friendsDiscovered);
+            setAccountStatus((prev) => ({
+              connected: true,
+              configured: prev?.configured ?? false,
+              redirectUri:
+                prev?.redirectUri ?? `${window.location.origin}/auth/callback`,
+              connectionMode: 'browser_session',
+              user: prev?.user ?? {
+                id: 'browser_live',
+                username: '@sessao_browser_ativa',
+                source: 'browser_session',
+              },
+            }));
+          }
+        }
+      } catch {
+        // Non-blocking poll
+      }
+    };
+
+    const interval = window.setInterval(() => {
+      void checkRelay();
+    }, 2500);
+    return () => window.clearInterval(interval);
+  }, [handleImportParsedData]);
+
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       // Support cross-tab Live Browser Bridge from instagram.com popup or current origin
-      if (event.data?.type === 'SINALREEL_BROWSER_RAW_SYNC' && event.data?.payload) {
+      if (
+        (event.data?.type === 'SIGNALGRAM_BROWSER_RAW_SYNC' ||
+          event.data?.type === 'SINALREEL_BROWSER_RAW_SYNC') &&
+        event.data?.payload
+      ) {
         const parsed = parseInstagramDataInput(
           typeof event.data.payload === 'string'
             ? event.data.payload
@@ -515,7 +562,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `sinalreel-interacoes-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `signalgram-interacoes-${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -660,7 +707,7 @@ export default function App() {
               }}
               className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
             >
-              SinalReel
+              SignalGram
             </a>
             <button
               type="button"
