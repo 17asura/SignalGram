@@ -68,16 +68,28 @@ function clearSecureIframeCookie(res: Response, name: string) {
   res.append('Set-Cookie', serialized);
 }
 
-function getAppBaseUrl(): string {
+function getAppBaseUrl(req?: Request): string {
   const envUrl = process.env.APP_URL?.trim();
   if (envUrl && envUrl !== 'MY_APP_URL' && /^https?:\/\//i.test(envUrl)) {
     return envUrl.replace(/\/+$/, '');
   }
+  if (req) {
+    const protoHeader = req.headers['x-forwarded-proto'];
+    const proto =
+      typeof protoHeader === 'string'
+        ? protoHeader.split(',')[0].trim()
+        : req.protocol || 'http';
+    const hostHeader = req.headers['x-forwarded-host'] || req.headers.host;
+    if (typeof hostHeader === 'string' && hostHeader.trim()) {
+      const host = hostHeader.split(',')[0].trim();
+      return `${proto}://${host}`;
+    }
+  }
   return `http://localhost:${PORT}`;
 }
 
-function getRedirectUri(): string {
-  return `${getAppBaseUrl()}/auth/callback`;
+function getRedirectUri(req?: Request): string {
+  return `${getAppBaseUrl(req)}/auth/callback`;
 }
 
 function isInstagramConfigured(): boolean {
@@ -111,7 +123,7 @@ function escapeHtml(input: string): string {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -123,7 +135,7 @@ async function startServer() {
     res.json({
       configured: isInstagramConfigured(),
       connected: Boolean(session),
-      redirectUri: getRedirectUri(),
+      redirectUri: getRedirectUri(req),
       user: session
         ? {
             id: session.userId,
@@ -135,13 +147,13 @@ async function startServer() {
     });
   });
 
-  app.get('/api/auth/instagram/url', (_req, res) => {
-    const redirectUri = getRedirectUri();
+  app.get('/api/auth/instagram/url', (req, res) => {
+    const redirectUri = getRedirectUri(req);
     if (!isInstagramConfigured()) {
       res.status(400).json({
         error: 'INSTAGRAM_NOT_CONFIGURED',
         message:
-          'As credenciais INSTAGRAM_CLIENT_ID e INSTAGRAM_CLIENT_SECRET não estão definidas no servidor. Configure-as no painel Secrets para ativar o OAuth oficial do Instagram.',
+          'As credenciais INSTAGRAM_CLIENT_ID e INSTAGRAM_CLIENT_SECRET não estão definidas no servidor. Configure-as no painel Secrets para ativar o OAuth oficial do Instagram, ou utilize a Importação Oficial Meta / Captura Web.',
         redirectUri,
       });
       return;
@@ -214,7 +226,7 @@ async function startServer() {
         client_id: process.env.INSTAGRAM_CLIENT_ID!.trim(),
         client_secret: process.env.INSTAGRAM_CLIENT_SECRET!.trim(),
         grant_type: 'authorization_code',
-        redirect_uri: getRedirectUri(),
+        redirect_uri: getRedirectUri(req),
         code,
       });
 
@@ -305,22 +317,47 @@ async function startServer() {
     }
 
     try {
-      const mediaUrl = `https://graph.instagram.com/me/media?fields=id,caption,media_type,timestamp,permalink,like_count,comments_count,comments{id,text,username,timestamp}&limit=25&access_token=${encodeURIComponent(
-        session.accessToken
-      )}`;
+      const fields = [
+        'id',
+        'caption',
+        'media_type',
+        'media_product_type',
+        'timestamp',
+        'permalink',
+        'like_count',
+        'comments_count',
+        'comments.limit(50){id,text,username,timestamp,like_count,replies{id,text,username,timestamp}}',
+      ].join(',');
+
+      const mediaUrl = `https://graph.instagram.com/me/media?fields=${encodeURIComponent(
+        fields
+      )}&limit=50&access_token=${encodeURIComponent(session.accessToken)}`;
       const mediaResp = await fetch(mediaUrl);
       const mediaJson = (await mediaResp.json()) as {
         data?: Array<{
           id: string;
           caption?: string;
           media_type?: string;
+          media_product_type?: string;
           timestamp?: string;
+          permalink?: string;
+          like_count?: number;
+          comments_count?: number;
           comments?: {
             data?: Array<{
               id: string;
               text?: string;
               username?: string;
               timestamp?: string;
+              like_count?: number;
+              replies?: {
+                data?: Array<{
+                  id: string;
+                  text?: string;
+                  username?: string;
+                  timestamp?: string;
+                }>;
+              };
             }>;
           };
         }>;
@@ -335,7 +372,11 @@ async function startServer() {
       }
 
       const reels = (mediaJson.data ?? []).filter(
-        (m) => m.media_type === 'VIDEO' || m.media_type === 'REELS' || m.comments?.data?.length
+        (m) =>
+          m.media_type === 'VIDEO' ||
+          m.media_type === 'REELS' ||
+          m.media_product_type === 'REELS' ||
+          Boolean(m.comments?.data?.length)
       );
 
       res.json({

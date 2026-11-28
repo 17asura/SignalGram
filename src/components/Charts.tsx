@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type {
   EmergingInterestTrend,
   HeatmapCell,
@@ -28,7 +28,11 @@ interface RadarProps {
   plans: ProbabilityHypothesis[];
 }
 
-export function ProbabilityRadarAndHypotheses({ signalMatrix, thoughts, plans }: RadarProps) {
+export const ProbabilityRadarAndHypotheses = memo(function ProbabilityRadarAndHypotheses({
+  signalMatrix,
+  thoughts,
+  plans,
+}: RadarProps) {
   const [activeTab, setActiveTab] = useState<'thoughts' | 'plans'>('thoughts');
   const [hoveredAxis, setHoveredAxis] = useState<TopicCategory | null>(null);
 
@@ -61,7 +65,7 @@ export function ProbabilityRadarAndHypotheses({ signalMatrix, thoughts, plans }:
   const activeItems = activeTab === 'thoughts' ? thoughts : plans;
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col gap-6">
+    <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col gap-6 h-full">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
@@ -82,7 +86,7 @@ export function ProbabilityRadarAndHypotheses({ signalMatrix, thoughts, plans }:
             role="tab"
             aria-selected={activeTab === 'thoughts'}
             onClick={() => setActiveTab('thoughts')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-fast whitespace-nowrap shrink-0 ${
               activeTab === 'thoughts'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -95,7 +99,7 @@ export function ProbabilityRadarAndHypotheses({ signalMatrix, thoughts, plans }:
             role="tab"
             aria-selected={activeTab === 'plans'}
             onClick={() => setActiveTab('plans')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-fast whitespace-nowrap shrink-0 ${
               activeTab === 'plans'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -106,7 +110,7 @@ export function ProbabilityRadarAndHypotheses({ signalMatrix, thoughts, plans }:
         </div>
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-center">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-center flex-1">
         <div className="xl:col-span-5 flex flex-col items-center">
           <svg
             viewBox="0 0 296 284"
@@ -151,6 +155,7 @@ export function ProbabilityRadarAndHypotheses({ signalMatrix, thoughts, plans }:
               fill="rgba(79, 70, 229, 0.14)"
               stroke="#4F46E5"
               strokeWidth={2}
+              className="transition-fast"
             />
 
             {points.map((p) => (
@@ -228,10 +233,10 @@ export function ProbabilityRadarAndHypotheses({ signalMatrix, thoughts, plans }:
                 </div>
                 <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
                   <div
-                    className={`h-full rounded-full transition-all duration-300 ${
+                    className={`h-full rounded-full origin-left transition-transform duration-200 ${
                       activeTab === 'thoughts' ? 'bg-indigo-600' : 'bg-teal-600'
                     }`}
-                    style={{ width: `${item.probabilityPct}%` }}
+                    style={{ transform: `scaleX(${item.probabilityPct / 100})` }}
                   />
                 </div>
               </div>
@@ -241,14 +246,17 @@ export function ProbabilityRadarAndHypotheses({ signalMatrix, thoughts, plans }:
       </div>
     </div>
   );
-}
+});
 
 interface EmergingTrendsProps {
   trends: EmergingInterestTrend[];
   weekLabels: string[];
 }
 
-export function EmergingInterestsLineChart({ trends, weekLabels }: EmergingTrendsProps) {
+export const EmergingInterestsLineChart = memo(function EmergingInterestsLineChart({
+  trends,
+  weekLabels,
+}: EmergingTrendsProps) {
   const [hoveredWeekIdx, setHoveredWeekIdx] = useState<number | null>(null);
   const topTrends = trends.slice(0, 4);
 
@@ -264,7 +272,7 @@ export function EmergingInterestsLineChart({ trends, weekLabels }: EmergingTrend
   const yMax = 100;
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between gap-5">
+    <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between gap-5 h-full">
       <div>
         <h2 className="text-base font-semibold text-slate-900">
           Interesses Emergentes (4 Semanas)
@@ -343,11 +351,20 @@ export function EmergingInterestsLineChart({ trends, weekLabels }: EmergingTrend
                   const y = padT + innerH - (Math.min(100, val) / yMax) * innerH;
                   return { x, y, val };
                 });
-                const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+                const d = pts
+                  .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+                  .join(' ');
 
                 return (
                   <g key={trend.topic}>
-                    <path d={d} fill="none" stroke={color} strokeWidth={2.25} strokeLinecap="round" strokeLinejoin="round" />
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth={2.25}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
                     {pts.map((p, wIdx) => (
                       <circle
                         key={`${trend.topic}-${wIdx}`}
@@ -408,7 +425,9 @@ export function EmergingInterestsLineChart({ trends, weekLabels }: EmergingTrend
                         trend.growthDeltaPct >= 0 ? 'text-teal-700' : 'text-rose-600'
                       }
                     >
-                      {trend.growthDeltaPct >= 0 ? `+${trend.growthDeltaPct}%` : `${trend.growthDeltaPct}%`}
+                      {trend.growthDeltaPct >= 0
+                        ? `+${trend.growthDeltaPct}%`
+                        : `${trend.growthDeltaPct}%`}
                     </span>
                   </div>
                 </div>
@@ -419,7 +438,7 @@ export function EmergingInterestsLineChart({ trends, weekLabels }: EmergingTrend
       )}
     </div>
   );
-}
+});
 
 interface SignalMatrixProps {
   signalMatrix: Array<{
@@ -434,7 +453,9 @@ interface SignalMatrixProps {
   }>;
 }
 
-export function SignalBreakdownChart({ signalMatrix }: SignalMatrixProps) {
+export const SignalBreakdownChart = memo(function SignalBreakdownChart({
+  signalMatrix,
+}: SignalMatrixProps) {
   const [hoveredCat, setHoveredCat] = useState<TopicCategory | null>(null);
 
   const legend = [
@@ -527,13 +548,13 @@ export function SignalBreakdownChart({ signalMatrix }: SignalMatrixProps) {
       </div>
     </div>
   );
-}
+});
 
 interface HeatmapProps {
   cells: HeatmapCell[];
 }
 
-export function ActivityHeatmapChart({ cells }: HeatmapProps) {
+export const ActivityHeatmapChart = memo(function ActivityHeatmapChart({ cells }: HeatmapProps) {
   const [selectedCell, setSelectedCell] = useState<HeatmapCell | null>(null);
 
   const days = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
@@ -592,7 +613,7 @@ export function ActivityHeatmapChart({ cells }: HeatmapProps) {
                       onFocus={() => setSelectedCell(cell)}
                       onClick={() => setSelectedCell(cell)}
                       aria-label={`${cell.dayLabel} ${cell.bucketLabel}: ${cell.count} interações`}
-                      className={`h-7 rounded-sm text-[11px] font-mono tabular-nums font-medium transition-transform hover:scale-[1.03] focus-visible:outline-2 focus-visible:outline-indigo-600 ${cellBg(
+                      className={`h-7 rounded-sm text-[11px] font-mono tabular-nums font-medium transition-fast hover:scale-[1.03] focus-visible:outline-2 focus-visible:outline-indigo-600 ${cellBg(
                         cell.intensityPct,
                         cell.count
                       )}`}
@@ -620,4 +641,4 @@ export function ActivityHeatmapChart({ cells }: HeatmapProps) {
       </div>
     </div>
   );
-}
+});

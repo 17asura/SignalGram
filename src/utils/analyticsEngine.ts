@@ -74,6 +74,20 @@ const CATEGORY_THOUGHT_TEMPLATES: Record<TopicCategory, { thought: string; plan:
 const DAY_LABELS_PT = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
 const BUCKET_LABELS = ['00h–04h', '04h–08h', '08h–12h', '12h–16h', '16h–20h', '20h–00h'];
 
+// Fast internal cache for timestamp parsing to avoid repeated Date allocations
+const timestampCache = new Map<string, number>();
+
+function getTimestampMs(iso: string): number {
+  const cached = timestampCache.get(iso);
+  if (cached !== undefined) return cached;
+  const parsed = Date.parse(iso);
+  if (timestampCache.size > 5000) {
+    timestampCache.clear();
+  }
+  timestampCache.set(iso, parsed);
+  return parsed;
+}
+
 export function clampPct(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.max(0, Math.min(99, Math.round(value)));
@@ -94,7 +108,7 @@ export function computeInteractionWeight(
           : 0.78;
   const replayBonus = 1 + Math.min(3, Math.max(0, interaction.replayCount - 1)) * 0.14;
 
-  const ts = new Date(interaction.timestamp).getTime();
+  const ts = getTimestampMs(interaction.timestamp);
   const ageDays = Number.isFinite(ts)
     ? Math.max(0, (referenceNowMs - ts) / (1000 * 60 * 60 * 24))
     : 30;
@@ -109,15 +123,18 @@ export function filterInteractions(
   referenceNowMs: number = Date.now()
 ): ReelInteraction[] {
   const cutoffMs = referenceNowMs - filter.timeframeDays * 24 * 60 * 60 * 1000;
+  const matchFriend = filter.friendId === 'all';
+  const matchSignal = filter.signalType === 'all';
+
   return interactions.filter((item) => {
-    const ts = new Date(item.timestamp).getTime();
+    if (!matchFriend && item.friendId !== filter.friendId) {
+      return false;
+    }
+    if (!matchSignal && item.interactionType !== filter.signalType) {
+      return false;
+    }
+    const ts = getTimestampMs(item.timestamp);
     if (Number.isFinite(ts) && ts < cutoffMs) {
-      return false;
-    }
-    if (filter.friendId !== 'all' && item.friendId !== filter.friendId) {
-      return false;
-    }
-    if (filter.signalType !== 'all' && item.interactionType !== filter.signalType) {
       return false;
     }
     return true;
@@ -137,12 +154,11 @@ function buildHypothesesForBucket(
   >();
 
   for (const item of interactions) {
-    const entry = categoryScores.get(item.category) ?? {
-      score: 0,
-      count: 0,
-      highIntentCount: 0,
-      topReels: [],
-    };
+    let entry = categoryScores.get(item.category);
+    if (!entry) {
+      entry = { score: 0, count: 0, highIntentCount: 0, topReels: [] };
+      categoryScores.set(item.category, entry);
+    }
     let w = computeInteractionWeight(item, referenceNowMs);
     if (mode === 'plan' && (item.interactionType === 'dm_share' || item.interactionType === 'save')) {
       w *= 1.35;
@@ -159,11 +175,15 @@ function buildHypothesesForBucket(
     if (entry.topReels.length < 2 && !entry.topReels.includes(item.reelTitle)) {
       entry.topReels.push(item.reelTitle);
     }
-    categoryScores.set(item.category, entry);
   }
 
-  const totalScore = Array.from(categoryScores.values()).reduce((sum, v) => sum + v.score, 0) || 1;
-  const maxScore = Math.max(...Array.from(categoryScores.values()).map((v) => v.score), 0.001);
+  let totalScore = 0;
+  let maxScore = 0.001;
+  for (const v of categoryScores.values()) {
+    totalScore += v.score;
+    if (v.score > maxScore) maxScore = v.score;
+  }
+  if (totalScore === 0) totalScore = 1;
 
   const sorted = Array.from(categoryScores.entries()).sort((a, b) => b[1].score - a[1].score);
 
@@ -206,65 +226,71 @@ function buildEmergingTrends(
   const fourWeekMs = 28 * 24 * 60 * 60 * 1000;
   const weekMs = 7 * 24 * 60 * 60 * 1000;
 
-  const topicWeights = ALL_CATEGORIES.map((topic) => {
-    const topicItems = interactions.filter((i) => i.category === topic);
-    const weeklyCounts = [0, 0, 0, 0];
+  const byTopic = new Map<
+    TopicCategory,
+    { count: number; weeklyCounts: [number, number, number, number]; totalTopicWeight: number }
+  >();
 
-    for (const item of topicItems) {
-      const ts = new Date(item.timestamp).getTime();
-      if (!Number.isFinite(ts)) continue;
+  for (const topic of ALL_CATEGORIES) {
+    byTopic.set(topic, { count: 0, weeklyCounts: [0, 0, 0, 0], totalTopicWeight: 0 });
+  }
+
+  for (const item of interactions) {
+    const bucket = byTopic.get(item.category);
+    if (!bucket) continue;
+    const w = computeInteractionWeight(item, referenceNowMs);
+    bucket.count += 1;
+    bucket.totalTopicWeight += w;
+
+    const ts = getTimestampMs(item.timestamp);
+    if (Number.isFinite(ts)) {
       const age = referenceNowMs - ts;
       if (age >= 0 && age <= fourWeekMs) {
         const weekIdxFromNow = Math.min(3, Math.floor(age / weekMs));
         const chronologicalIdx = 3 - weekIdxFromNow;
-        weeklyCounts[chronologicalIdx] += computeInteractionWeight(item, referenceNowMs);
+        bucket.weeklyCounts[chronologicalIdx] += w;
       }
     }
+  }
 
-    const totalTopicWeight = topicItems.reduce(
-      (sum, item) => sum + computeInteractionWeight(item, referenceNowMs),
-      0
+  let maxTopicWeight = 0.5;
+  let maxWeeklyCell = 1;
+  for (const b of byTopic.values()) {
+    if (b.totalTopicWeight > maxTopicWeight) maxTopicWeight = b.totalTopicWeight;
+    for (const c of b.weeklyCounts) {
+      if (c > maxWeeklyCell) maxWeeklyCell = c;
+    }
+  }
+
+  const trends: EmergingInterestTrend[] = ALL_CATEGORIES.map((topic) => {
+    const { count, weeklyCounts, totalTopicWeight } = byTopic.get(topic)!;
+    const recentHalf = weeklyCounts[2] + weeklyCounts[3];
+    const earlierHalf = weeklyCounts[0] + weeklyCounts[1];
+
+    const growthDeltaPct =
+      earlierHalf > 0.3
+        ? Math.round(((recentHalf - earlierHalf) / earlierHalf) * 100)
+        : recentHalf > 0
+          ? Math.round(18 + Math.min(48, recentHalf * 6))
+          : 0;
+
+    const normalizedSeries = weeklyCounts.map((val) =>
+      clampPct((val / maxWeeklyCell) * 86)
     );
 
-    return { topic, topicItems, weeklyCounts, totalTopicWeight };
+    const relativeDominance = totalTopicWeight / maxTopicWeight;
+    const momentumBoost = Math.max(-10, Math.min(18, growthDeltaPct * 0.22));
+    const currentProbabilityPct = clampPct(
+      count === 0 ? 0 : 28 + relativeDominance * 46 + momentumBoost
+    );
+
+    return {
+      topic,
+      currentProbabilityPct,
+      growthDeltaPct: Math.max(-45, Math.min(120, growthDeltaPct)),
+      weeklySeries: normalizedSeries,
+    };
   });
-
-  const maxTopicWeight = Math.max(0.5, ...topicWeights.map((t) => t.totalTopicWeight));
-  const maxWeeklyCell = Math.max(
-    1,
-    ...topicWeights.flatMap((t) => t.weeklyCounts)
-  );
-
-  const trends: EmergingInterestTrend[] = topicWeights.map(
-    ({ topic, topicItems, weeklyCounts, totalTopicWeight }) => {
-      const recentHalf = weeklyCounts[2] + weeklyCounts[3];
-      const earlierHalf = weeklyCounts[0] + weeklyCounts[1];
-
-      const growthDeltaPct =
-        earlierHalf > 0.3
-          ? Math.round(((recentHalf - earlierHalf) / earlierHalf) * 100)
-          : recentHalf > 0
-            ? Math.round(18 + Math.min(48, recentHalf * 6))
-            : 0;
-
-      const normalizedSeries = weeklyCounts.map((val) =>
-        clampPct((val / maxWeeklyCell) * 86)
-      );
-
-      const relativeDominance = totalTopicWeight / maxTopicWeight;
-      const momentumBoost = Math.max(-10, Math.min(18, growthDeltaPct * 0.22));
-      const currentProbabilityPct = clampPct(
-        topicItems.length === 0 ? 0 : 28 + relativeDominance * 46 + momentumBoost
-      );
-
-      return {
-        topic,
-        currentProbabilityPct,
-        growthDeltaPct: Math.max(-45, Math.min(120, growthDeltaPct)),
-        weeklySeries: normalizedSeries,
-      };
-    }
-  );
 
   return trends
     .filter((t) => t.currentProbabilityPct > 0)
@@ -275,8 +301,9 @@ function buildHeatmap(interactions: ReelInteraction[]): HeatmapCell[] {
   const counts = new Array<number>(7 * 6).fill(0);
 
   for (const item of interactions) {
-    const d = new Date(item.timestamp);
-    if (Number.isNaN(d.getTime())) continue;
+    const ts = getTimestampMs(item.timestamp);
+    if (!Number.isFinite(ts)) continue;
+    const d = new Date(ts);
     const jsDay = d.getDay(); // 0 Sun..6 Sat -> convert to 0 Mon..6 Sun
     const dayIndex = jsDay === 0 ? 6 : jsDay - 1;
     const hour = d.getHours();
@@ -309,7 +336,15 @@ export function computeFriendAnalysis(
   friendInteractions: ReelInteraction[],
   referenceNowMs: number = Date.now(),
   aiOverrides?: Partial<
-    Pick<FriendComputedAnalysis, 'thoughts' | 'plans' | 'emergingInterests' | 'executiveSummary' | 'analysisSource' | 'lastAnalyzedAt'>
+    Pick<
+      FriendComputedAnalysis,
+      | 'thoughts'
+      | 'plans'
+      | 'emergingInterests'
+      | 'executiveSummary'
+      | 'analysisSource'
+      | 'lastAnalyzedAt'
+    >
   >
 ): FriendComputedAnalysis {
   const signalBreakdown: Record<InteractionType, number> = {
@@ -333,13 +368,18 @@ export function computeFriendAnalysis(
     totalWeight += w;
     watchSum += item.watchCompletionPct;
 
-    const ts = new Date(item.timestamp).getTime();
+    const ts = getTimestampMs(item.timestamp);
     const ageDays = Number.isFinite(ts) ? (referenceNowMs - ts) / (1000 * 60 * 60 * 24) : 15;
     if (ageDays <= 7) recent7dWeight += w;
     else if (ageDays <= 30) prior23dWeight += w;
 
-    const prev = topicWeights.get(item.category) ?? { weight: 0, count: 0 };
-    topicWeights.set(item.category, { weight: prev.weight + w, count: prev.count + 1 });
+    const prev = topicWeights.get(item.category);
+    if (prev) {
+      prev.weight += w;
+      prev.count += 1;
+    } else {
+      topicWeights.set(item.category, { weight: w, count: 1 });
+    }
   }
 
   const topSignalType = (Object.entries(signalBreakdown).sort((a, b) => b[1] - a[1])[0]?.[0] ??
@@ -401,7 +441,15 @@ export function computeDashboardAnalytics(
   aiOverridesByFriendId: Record<
     string,
     Partial<
-      Pick<FriendComputedAnalysis, 'thoughts' | 'plans' | 'emergingInterests' | 'executiveSummary' | 'analysisSource' | 'lastAnalyzedAt'>
+      Pick<
+        FriendComputedAnalysis,
+        | 'thoughts'
+        | 'plans'
+        | 'emergingInterests'
+        | 'executiveSummary'
+        | 'analysisSource'
+        | 'lastAnalyzedAt'
+      >
     >
   > = {}
 ): CircleDashboardAnalytics {
@@ -412,9 +460,17 @@ export function computeDashboardAnalytics(
       ? friends
       : friends.filter((f) => f.id === filter.friendId);
 
+  // Group filtered interactions by friendId in a single pass O(N) instead of O(F * N)
+  const interactionsByFriend = new Map<string, ReelInteraction[]>();
+  for (const item of filtered) {
+    const list = interactionsByFriend.get(item.friendId);
+    if (list) list.push(item);
+    else interactionsByFriend.set(item.friendId, [item]);
+  }
+
   const friendAnalyses = activeFriends
     .map((friend) => {
-      const items = filtered.filter((i) => i.friendId === friend.id);
+      const items = interactionsByFriend.get(friend.id) ?? [];
       return computeFriendAnalysis(friend, items, referenceNowMs, aiOverridesByFriendId[friend.id]);
     })
     .sort((a, b) => b.weightedIntentScore - a.weightedIntentScore);
@@ -423,28 +479,55 @@ export function computeDashboardAnalytics(
   const circlePlans = buildHypothesesForBucket(filtered, referenceNowMs, 'plan');
   const emergingInterests = buildEmergingTrends(filtered, referenceNowMs);
 
-  const totalWeightedAll =
-    filtered.reduce((sum, item) => sum + computeInteractionWeight(item, referenceNowMs), 0) || 1;
+  let totalWeightedAll = 0;
+  const catAgg = new Map<
+    TopicCategory,
+    {
+      dm_share: number;
+      save: number;
+      replay: number;
+      comment: number;
+      like: number;
+      weighted: number;
+      count: number;
+    }
+  >();
 
-  const signalMatrix = ALL_CATEGORIES.map((category) => {
-    const items = filtered.filter((i) => i.category === category);
-    const counts = {
+  for (const cat of ALL_CATEGORIES) {
+    catAgg.set(cat, {
       dm_share: 0,
       save: 0,
       replay: 0,
       comment: 0,
       like: 0,
-    };
-    let weighted = 0;
-    for (const item of items) {
-      counts[item.interactionType] += 1;
-      weighted += computeInteractionWeight(item, referenceNowMs);
+      weighted: 0,
+      count: 0,
+    });
+  }
+
+  for (const item of filtered) {
+    const w = computeInteractionWeight(item, referenceNowMs);
+    totalWeightedAll += w;
+    const row = catAgg.get(item.category);
+    if (row) {
+      row[item.interactionType] += 1;
+      row.weighted += w;
+      row.count += 1;
     }
+  }
+  if (totalWeightedAll === 0) totalWeightedAll = 1;
+
+  const signalMatrix = ALL_CATEGORIES.map((category) => {
+    const row = catAgg.get(category)!;
     return {
       category,
-      ...counts,
-      totalWeighted: Math.round(weighted * 10) / 10,
-      probabilityPct: items.length > 0 ? clampPct((weighted / totalWeightedAll) * 100) : 0,
+      dm_share: row.dm_share,
+      save: row.save,
+      replay: row.replay,
+      comment: row.comment,
+      like: row.like,
+      totalWeighted: Math.round(row.weighted * 10) / 10,
+      probabilityPct: row.count > 0 ? clampPct((row.weighted / totalWeightedAll) * 100) : 0,
     };
   }).sort((a, b) => b.totalWeighted - a.totalWeighted);
 
@@ -480,4 +563,56 @@ export function computeDashboardAnalytics(
     hourlyHeatmap: buildHeatmap(filtered),
     friendAnalyses,
   };
+}
+
+export function exportInteractionsToCsv(interactions: ReelInteraction[]): string {
+  const header =
+    'friend_handle,friend_name,reel_title,category,interaction_type,watch_pct,replay_count,timestamp,comment_text';
+  const rows = interactions.map((item) => {
+    const escapeCsv = (val: string) => `"${val.replace(/"/g, '""')}"`;
+    return [
+      escapeCsv(item.friendHandle),
+      escapeCsv(item.friendName),
+      escapeCsv(item.reelTitle),
+      escapeCsv(item.category),
+      item.interactionType,
+      String(item.watchCompletionPct),
+      String(item.replayCount),
+      item.timestamp,
+      escapeCsv(item.commentText ?? ''),
+    ].join(',');
+  });
+  return [header, ...rows].join('\n');
+}
+
+export function formatFriendExecutiveBrief(
+  analysis: FriendComputedAnalysis,
+  personalNote?: string
+): string {
+  const topThought = analysis.thoughts[0];
+  const topPlan = analysis.plans[0];
+  const topEmerging = analysis.emergingInterests[0];
+
+  const lines = [
+    `SinalReel — Dossier Probabilístico: ${analysis.friend.name} (${analysis.friend.handle})`,
+    `Sinais analisados: ${analysis.totalInteractions} · Retenção média: ${analysis.avgWatchCompletionPct}% · Sinal dominante: ${SIGNAL_LABELS_PT[analysis.topSignalType]}`,
+    '',
+    topThought
+      ? `Pensamento Mais Provável (${topThought.probabilityPct}% prob. | Conf. ${topThought.confidencePct}%): ${topThought.label}`
+      : 'Pensamento Mais Provável: Sem sinais suficientes',
+    topPlan
+      ? `Plano Estimado 30-90d (${topPlan.probabilityPct}% prob.): ${topPlan.label}`
+      : 'Plano Estimado: Sem sinais suficientes',
+    topEmerging
+      ? `Interesse Emergente: ${topEmerging.topic} (${topEmerging.currentProbabilityPct}% prob., ${topEmerging.growthDeltaPct >= 0 ? '+' : ''}${topEmerging.growthDeltaPct}% crescimento)`
+      : '',
+  ].filter(Boolean);
+
+  if (analysis.executiveSummary) {
+    lines.push('', `Síntese IA: ${analysis.executiveSummary}`);
+  }
+  if (personalNote?.trim()) {
+    lines.push('', `Nota Pessoal: ${personalNote.trim()}`);
+  }
+  return lines.join('\n');
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BarChart3, Film, Instagram, Menu, Users, X } from 'lucide-react';
+import { BarChart3, Film, Instagram, Menu, Search, Users, X } from 'lucide-react';
+import { CommandPalette } from './components/CommandPalette';
 import { ConnectModal } from './components/ConnectModal';
 import { FriendsView } from './components/FriendsView';
 import { OverviewView } from './components/OverviewView';
@@ -14,7 +15,13 @@ import type {
   ReelInteraction,
   TopicCategory,
 } from './types/analytics';
-import { ALL_CATEGORIES, computeDashboardAnalytics } from './utils/analyticsEngine';
+import {
+  ALL_CATEGORIES,
+  computeDashboardAnalytics,
+  exportInteractionsToCsv,
+  filterInteractions,
+} from './utils/analyticsEngine';
+import { inferCategory } from './utils/instagramParser';
 
 type NavTab = 'overview' | 'friends' | 'signals';
 
@@ -22,6 +29,13 @@ const TAB_LABELS: Record<NavTab, string> = {
   overview: 'Visão Geral',
   friends: 'Amigos e Perfis',
   signals: 'Sinais de Reels',
+};
+
+const STORAGE_KEYS = {
+  friends: 'sinalreel_friends_v1',
+  interactions: 'sinalreel_interactions_v1',
+  notes: 'sinalreel_notes_v1',
+  aiOverrides: 'sinalreel_ai_overrides_v1',
 };
 
 type AiOverrideMap = Record<
@@ -43,25 +57,52 @@ function sanitizeCategory(raw: string): TopicCategory {
   if (ALL_CATEGORIES.includes(raw as TopicCategory)) {
     return raw as TopicCategory;
   }
-  return 'Gastronomia & Lifestyle';
+  return inferCategory(raw);
+}
+
+function loadFromStorage<T>(key: string, fallback: () => T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback();
+    const parsed = JSON.parse(raw) as T;
+    if (Array.isArray(parsed) && parsed.length === 0) return fallback();
+    return parsed;
+  } catch {
+    return fallback();
+  }
 }
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
-  const [friends, setFriends] = useState<FriendProfile[]>(SEED_FRIENDS);
-  const [interactions, setInteractions] = useState<ReelInteraction[]>(() =>
-    createSeedInteractions()
+  const [friends, setFriends] = useState<FriendProfile[]>(() =>
+    loadFromStorage(STORAGE_KEYS.friends, () => SEED_FRIENDS)
   );
+  const [interactions, setInteractions] = useState<ReelInteraction[]>(() =>
+    loadFromStorage(STORAGE_KEYS.interactions, () => createSeedInteractions())
+  );
+  const [personalNotes, setPersonalNotes] = useState<Record<string, string>>(() =>
+    loadFromStorage(STORAGE_KEYS.notes, () => ({
+      ines_martins: 'Procura T2 em Campo de Ourique / Lisboa; enviou simulações de Euribor.',
+      tiago_ferreira: 'Em fase de validação de Micro-SaaS B2B com agentes de IA.',
+      sofia_almeida: 'A organizar roteiro de 14 dias ao Japão para a primavera.',
+    }))
+  );
+  const [aiOverrides, setAiOverrides] = useState<AiOverrideMap>(() =>
+    loadFromStorage(STORAGE_KEYS.aiOverrides, () => ({}))
+  );
+
   const [filter, setFilter] = useState<AnalyticsFilter>({
     timeframeDays: 30,
     friendId: 'all',
     signalType: 'all',
   });
 
-  const [selectedFriendId, setSelectedFriendId] = useState<string>(SEED_FRIENDS[0].id);
-  const [aiOverrides, setAiOverrides] = useState<AiOverrideMap>({});
+  const [selectedFriendId, setSelectedFriendId] = useState<string>(
+    () => friends[0]?.id ?? SEED_FRIENDS[0].id
+  );
   const [analyzingFriendId, setAnalyzingFriendId] = useState<string | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
 
@@ -69,6 +110,71 @@ export default function App() {
   const [accountStatus, setAccountStatus] = useState<InstagramAccountStatus | null>(null);
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [isConnectingOAuth, setIsConnectingOAuth] = useState(false);
+
+  // Persist user data changes to localStorage
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.friends, JSON.stringify(friends));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [friends]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.interactions, JSON.stringify(interactions));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [interactions]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.notes, JSON.stringify(personalNotes));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [personalNotes]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.aiOverrides, JSON.stringify(aiOverrides));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [aiOverrides]);
+
+  // Global keyboard shortcuts (Ctrl+K / Cmd+K, Alt+1..3, Escape)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+        return;
+      }
+      if (e.altKey && e.key === '1') {
+        e.preventDefault();
+        setActiveTab('overview');
+        return;
+      }
+      if (e.altKey && e.key === '2') {
+        e.preventDefault();
+        setActiveTab('friends');
+        return;
+      }
+      if (e.altKey && e.key === '3') {
+        e.preventDefault();
+        setActiveTab('signals');
+        return;
+      }
+      if (e.key === 'Escape') {
+        setCommandPaletteOpen(false);
+        setConnectModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const fetchAccountStatus = useCallback(async () => {
     try {
@@ -91,6 +197,14 @@ export default function App() {
                   text?: string;
                   username?: string;
                   timestamp?: string;
+                  replies?: {
+                    data?: Array<{
+                      id: string;
+                      text?: string;
+                      username?: string;
+                      timestamp?: string;
+                    }>;
+                  };
                 }>;
               };
             }>;
@@ -99,40 +213,54 @@ export default function App() {
           const discoveredFriends: FriendProfile[] = [];
           const discoveredInteractions: ReelInteraction[] = [];
 
+          const recordCommentSignal = (
+            commentObj: { id: string; text?: string; username?: string; timestamp?: string },
+            media: { id: string; caption?: string; timestamp?: string }
+          ) => {
+            const handle = commentObj.username ? `@${commentObj.username}` : '@amigo_ig';
+            const fid = `ig_${handle.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase()}`;
+            if (!discoveredFriends.some((f) => f.id === fid)) {
+              discoveredFriends.push({
+                id: fid,
+                name: commentObj.username || 'Amigo Instagram',
+                handle,
+                avatarUrl: `data:image/svg+xml;utf8,${encodeURIComponent(
+                  `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" fill="#E0E7FF"/><text x="48" y="56" text-anchor="middle" font-family="sans-serif" font-size="32" fill="#3730A3">${(
+                    commentObj.username?.[0] ?? 'I'
+                  ).toUpperCase()}</text></svg>`
+                )}`,
+                relationshipLabel: 'Via Instagram OAuth',
+              });
+            }
+
+            const title = media.caption?.slice(0, 110) || 'Reel da conta ligada';
+            const inferredCat = inferCategory(`${title} ${commentObj.text ?? ''}`);
+
+            discoveredInteractions.push({
+              id: `ig_c_${commentObj.id}`,
+              friendId: fid,
+              friendHandle: handle,
+              friendName: commentObj.username || handle,
+              reelId: media.id,
+              reelTitle: title,
+              creatorHandle: data.user?.username ?? '@eu',
+              category: inferredCat,
+              interactionType: 'comment',
+              watchCompletionPct: 94,
+              replayCount: 1,
+              commentText: commentObj.text,
+              timestamp:
+                commentObj.timestamp || media.timestamp || new Date().toISOString(),
+              durationSeconds: 30,
+            });
+          };
+
           for (const media of reelsJson.rawMedia ?? []) {
             for (const c of media.comments?.data ?? []) {
-              const handle = c.username ? `@${c.username}` : '@amigo_ig';
-              const fid = `ig_${handle.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase()}`;
-              if (!discoveredFriends.some((f) => f.id === fid)) {
-                discoveredFriends.push({
-                  id: fid,
-                  name: c.username || 'Amigo Instagram',
-                  handle,
-                  avatarUrl: `data:image/svg+xml;utf8,${encodeURIComponent(
-                    `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" fill="#E0E7FF"/><text x="48" y="56" text-anchor="middle" font-family="sans-serif" font-size="32" fill="#3730A3">${(
-                      c.username?.[0] ?? 'I'
-                    ).toUpperCase()}</text></svg>`
-                  )}`,
-                  relationshipLabel: 'Via Instagram OAuth',
-                });
+              recordCommentSignal(c, media);
+              for (const rep of c.replies?.data ?? []) {
+                recordCommentSignal(rep, media);
               }
-
-              discoveredInteractions.push({
-                id: `ig_c_${c.id}`,
-                friendId: fid,
-                friendHandle: handle,
-                friendName: c.username || handle,
-                reelId: media.id,
-                reelTitle: media.caption?.slice(0, 90) || 'Reel da conta ligada',
-                creatorHandle: data.user?.username ?? '@eu',
-                category: 'Gastronomia & Lifestyle',
-                interactionType: 'comment',
-                watchCompletionPct: 92,
-                replayCount: 1,
-                commentText: c.text,
-                timestamp: c.timestamp || media.timestamp || new Date().toISOString(),
-                durationSeconds: 30,
-              });
             }
           }
 
@@ -238,16 +366,44 @@ export default function App() {
   };
 
   const handleResetDemoData = () => {
-    setFriends(SEED_FRIENDS);
-    setInteractions(createSeedInteractions());
+    const freshFriends = SEED_FRIENDS;
+    const freshInteractions = createSeedInteractions();
+    setFriends(freshFriends);
+    setInteractions(freshInteractions);
     setAiOverrides({});
-    setSelectedFriendId(SEED_FRIENDS[0].id);
+    setSelectedFriendId(freshFriends[0].id);
     setFilter({ timeframeDays: 30, friendId: 'all', signalType: 'all' });
     setConnectModalOpen(false);
   };
 
   const handleAddInteraction = (item: ReelInteraction) => {
     setInteractions((prev) => [item, ...prev]);
+  };
+
+  const handleDeleteInteraction = (interactionId: string) => {
+    setInteractions((prev) => prev.filter((item) => item.id !== interactionId));
+  };
+
+  const handleUpdatePersonalNote = (friendId: string, note: string) => {
+    setPersonalNotes((prev) => ({
+      ...prev,
+      [friendId]: note,
+    }));
+  };
+
+  const handleExportCsv = (customItems?: ReelInteraction[]) => {
+    const targetItems =
+      customItems ?? filterInteractions(interactions, filter, Date.now());
+    const csvContent = exportInteractionsToCsv(targetItems);
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `sinalreel-interacoes-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const handleRunAiAnalysis = async (friendId: string) => {
@@ -327,7 +483,12 @@ export default function App() {
             topic: sanitizeCategory(e.topic),
             currentProbabilityPct: Math.max(1, Math.min(99, Math.round(e.currentProbabilityPct))),
             growthDeltaPct: Math.round(e.growthDeltaPct),
-            weeklySeries: [40, 55, 70, Math.max(10, Math.min(99, Math.round(e.currentProbabilityPct)))],
+            weeklySeries: [
+              40,
+              55,
+              70,
+              Math.max(10, Math.min(99, Math.round(e.currentProbabilityPct))),
+            ],
           })),
           analysisSource: 'gemini_ai',
           lastAnalyzedAt: data.generatedAt ?? new Date().toISOString(),
@@ -394,6 +555,23 @@ export default function App() {
             </button>
           </div>
 
+          <div className="px-4 pt-4">
+            <button
+              type="button"
+              onClick={() => {
+                setCommandPaletteOpen(true);
+                setMobileMenuOpen(false);
+              }}
+              className="w-full h-9 px-3 flex items-center justify-between text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 hover:text-slate-900 transition-fast"
+            >
+              <span className="inline-flex items-center gap-2 truncate">
+                <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+                Pesquisa Rápida...
+              </span>
+              <kbd className="font-mono text-[10px] text-slate-400">Ctrl+K</kbd>
+            </button>
+          </div>
+
           <nav aria-label="Navegação principal" className="p-4 flex flex-col gap-1">
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -406,7 +584,7 @@ export default function App() {
                     setActiveTab(item.id);
                     setMobileMenuOpen(false);
                   }}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-fast whitespace-nowrap shrink-0 ${
                     isActive
                       ? 'bg-indigo-50 text-indigo-700'
                       : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -425,7 +603,7 @@ export default function App() {
             <p className="font-medium text-slate-900">
               {accountStatus?.connected
                 ? `Ligado: ${accountStatus.user?.username}`
-                : 'Conjunto de Amostra Ativo'}
+                : 'Memória Local Ativa'}
             </p>
             <p className="text-slate-500 mt-0.5">
               {accountStatus?.connected
@@ -439,7 +617,7 @@ export default function App() {
               setConnectModalOpen(true);
               setMobileMenuOpen(false);
             }}
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-50 transition-fast whitespace-nowrap"
           >
             <Instagram className="w-3.5 h-3.5" aria-hidden="true" />
             Gerir Conta e Dados
@@ -486,7 +664,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setConnectModalOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-fast whitespace-nowrap shrink-0"
             >
               <Instagram className="w-3.5 h-3.5" aria-hidden="true" />
               {accountStatus?.connected ? accountStatus.user?.username : 'Ligar Instagram'}
@@ -506,6 +684,7 @@ export default function App() {
                 setActiveTab('friends');
               }}
               onOpenConnect={() => setConnectModalOpen(true)}
+              onExportCsv={() => handleExportCsv()}
             />
           )}
 
@@ -518,6 +697,10 @@ export default function App() {
               onRunAiAnalysis={handleRunAiAnalysis}
               analyzingFriendId={analyzingFriendId}
               analysisError={analysisError}
+              personalNotes={personalNotes}
+              onUpdatePersonalNote={handleUpdatePersonalNote}
+              onQuickAddSignal={handleAddInteraction}
+              onDeleteInteraction={handleDeleteInteraction}
             />
           )}
 
@@ -526,6 +709,8 @@ export default function App() {
               interactions={interactions}
               friends={friends}
               onAddInteraction={handleAddInteraction}
+              onDeleteInteraction={handleDeleteInteraction}
+              onExportCsv={(items) => handleExportCsv(items)}
             />
           )}
         </main>
@@ -537,10 +722,29 @@ export default function App() {
         accountStatus={accountStatus}
         onConnectOAuth={handleConnectOAuth}
         onDisconnectOAuth={handleDisconnectOAuth}
+        onSyncOAuthNow={fetchAccountStatus}
         onImportParsedData={handleImportParsedData}
         onResetDemoData={handleResetDemoData}
         oauthError={oauthError}
         isConnectingOAuth={isConnectingOAuth}
+      />
+
+      <CommandPalette
+        isOpen={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        friendAnalyses={analytics.friendAnalyses}
+        onNavigateTab={setActiveTab}
+        onSelectFriend={(fid) => {
+          setSelectedFriendId(fid);
+          setActiveTab('friends');
+        }}
+        onRunAiForFriend={(fid) => {
+          void handleRunAiAnalysis(fid);
+        }}
+        onSetTimeframe={(days) => setFilter((prev) => ({ ...prev, timeframeDays: days }))}
+        onOpenConnect={() => setConnectModalOpen(true)}
+        onExportCsv={() => handleExportCsv()}
+        onResetDemo={handleResetDemoData}
       />
     </div>
   );

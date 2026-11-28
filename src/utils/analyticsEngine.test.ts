@@ -3,9 +3,15 @@ import assert from 'node:assert/strict';
 import {
   computeDashboardAnalytics,
   computeInteractionWeight,
+  exportInteractionsToCsv,
   filterInteractions,
+  formatFriendExecutiveBrief,
 } from './analyticsEngine';
-import { parseInstagramDataInput } from './instagramParser';
+import {
+  decodeMetaMojibake,
+  inferCategory,
+  parseInstagramDataInput,
+} from './instagramParser';
 import type { FriendProfile, ReelInteraction } from '../types/analytics';
 
 const NOW = new Date('2026-11-28T12:00:00Z').getTime();
@@ -135,7 +141,7 @@ test('dashboard analytics computes bounded probability percentages and updates w
   assert.ok(after.signalMatrix.some((row) => row.category === 'Tecnologia & IA' && row.dm_share === 1));
 });
 
-test('instagram parser rejects empty or malformed input and parses valid JSON and CSV', () => {
+test('instagram parser rejects empty or malformed input and parses valid JSON, CSV, Meta DM Inbox, and Smart Paste', () => {
   const emptyRes = parseInstagramDataInput('   ');
   assert.equal(emptyRes.ok, false);
 
@@ -158,6 +164,7 @@ test('instagram parser rejects empty or malformed input and parses valid JSON an
     assert.equal(validJson.interactions.length, 1);
     assert.equal(validJson.interactions[0].category, 'Viagens & Mudança');
     assert.equal(validJson.friendsDiscovered[0].handle, '@sofia.almeida');
+    assert.equal(validJson.sourceFormat, 'custom_json');
   }
 
   const validCsv = parseInstagramDataInput(
@@ -166,5 +173,64 @@ test('instagram parser rejects empty or malformed input and parses valid JSON an
   assert.equal(validCsv.ok, true);
   if (validCsv.ok) {
     assert.equal(validCsv.interactions[0].interactionType, 'replay');
+    assert.equal(validCsv.sourceFormat, 'csv');
   }
+
+  // Test Meta DM Inbox JSON format (message_1.json) + Mojibake repair
+  const metaDmJson = parseInstagramDataInput(
+    JSON.stringify({
+      participants: [{ name: 'In\u00c3\u00aas Martins' }, { name: 'Eu' }],
+      messages: [
+        {
+          sender_name: 'In\u00c3\u00aas Martins',
+          timestamp_ms: NOW - 3600 * 1000,
+          content: 'Olha este apartamento T2 em Lisboa!',
+          share: {
+            link: 'https://www.instagram.com/reel/C99abc123/',
+            share_text: 'Simula\u00c3\u00a7\u00c3\u00a3o de cr\u00c3\u00a9dito habita\u00c3\u00a7\u00c3\u00a3o e Euribor 2027',
+            original_content_owner: 'imobiliario.pt',
+          },
+          reactions: [{ reaction: '❤️', actor: 'In\u00c3\u00aas Martins' }],
+        },
+      ],
+    })
+  );
+  assert.equal(metaDmJson.ok, true);
+  if (metaDmJson.ok) {
+    assert.equal(metaDmJson.sourceFormat, 'meta_dm_inbox');
+    assert.equal(metaDmJson.friendsDiscovered[0].name, 'Inês Martins');
+    assert.equal(metaDmJson.interactions[0].interactionType, 'dm_share');
+    assert.equal(metaDmJson.interactions[0].category, 'Finanças & Imobiliário');
+    assert.ok(metaDmJson.interactions[0].reelTitle.includes('Simulação de crédito'));
+  }
+
+  // Test Smart Web Paste (URL + @handle)
+  const smartPaste = parseInstagramDataInput(
+    '@tiago.dev https://www.instagram.com/reel/Cx123/ Como criar agentes de IA para SaaS B2B'
+  );
+  assert.equal(smartPaste.ok, true);
+  if (smartPaste.ok) {
+    assert.equal(smartPaste.sourceFormat, 'smart_text');
+    assert.equal(smartPaste.interactions[0].friendHandle, '@tiago.dev');
+    assert.equal(smartPaste.interactions[0].interactionType, 'dm_share');
+  }
+});
+
+test('decodeMetaMojibake and export formatters work accurately', () => {
+  assert.equal(decodeMetaMojibake('In\u00c3\u00aas & Jo\u00c3\u00a3o'), 'Inês & João');
+  assert.equal(inferCategory('Treino de corrida e maratona'), 'Fitness & Bem-Estar');
+
+  const csv = exportInteractionsToCsv(SAMPLE_INTERACTIONS);
+  assert.ok(csv.includes('friend_handle,friend_name,reel_title'));
+  assert.ok(csv.includes('@ines.martins'));
+
+  const dashboard = computeDashboardAnalytics(
+    SAMPLE_FRIENDS,
+    SAMPLE_INTERACTIONS,
+    { timeframeDays: 30, friendId: 'all', signalType: 'all' },
+    NOW
+  );
+  const brief = formatFriendExecutiveBrief(dashboard.friendAnalyses[0], 'Falar sobre T2 na sexta');
+  assert.ok(brief.includes('Inês Martins'));
+  assert.ok(brief.includes('Falar sobre T2 na sexta'));
 });

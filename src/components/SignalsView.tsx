@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Plus, Search } from 'lucide-react';
+import { Download, Plus, Search, Trash2 } from 'lucide-react';
 import type {
   FriendProfile,
   InteractionType,
@@ -7,38 +7,61 @@ import type {
   TopicCategory,
 } from '../types/analytics';
 import { ALL_CATEGORIES, ALL_SIGNAL_TYPES, SIGNAL_LABELS_PT } from '../utils/analyticsEngine';
+import { inferCategory } from '../utils/instagramParser';
 
 interface SignalsViewProps {
   interactions: ReelInteraction[];
   friends: FriendProfile[];
   onAddInteraction: (interaction: ReelInteraction) => void;
+  onDeleteInteraction: (id: string) => void;
+  onExportCsv: (items: ReelInteraction[]) => void;
 }
 
-export function SignalsView({ interactions, friends, onAddInteraction }: SignalsViewProps) {
+export function SignalsView({
+  interactions,
+  friends,
+  onAddInteraction,
+  onDeleteInteraction,
+  onExportCsv,
+}: SignalsViewProps) {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<TopicCategory | 'all'>('all');
+  const [signalFilter, setSignalFilter] = useState<InteractionType | 'all'>('all');
+  const [visibleCount, setVisibleCount] = useState(25);
 
   const [friendId, setFriendId] = useState(friends[0]?.id ?? '');
   const [reelTitle, setReelTitle] = useState('');
   const [category, setCategory] = useState<TopicCategory>('Viagens & Mudança');
+  const [categoryManuallySet, setCategoryManuallySet] = useState(false);
   const [interactionType, setInteractionType] = useState<InteractionType>('save');
   const [watchPct, setWatchPct] = useState('95');
   const [commentText, setCommentText] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
 
+  const handleTitleChange = (val: string) => {
+    setReelTitle(val);
+    if (!categoryManuallySet && val.trim().length >= 4) {
+      setCategory(inferCategory(val));
+    }
+  };
+
   const filtered = interactions
     .filter((item) => {
       if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
+      if (signalFilter !== 'all' && item.interactionType !== signalFilter) return false;
       const q = search.trim().toLowerCase();
       if (!q) return true;
       return (
         item.reelTitle.toLowerCase().includes(q) ||
         item.friendName.toLowerCase().includes(q) ||
-        item.friendHandle.toLowerCase().includes(q)
+        item.friendHandle.toLowerCase().includes(q) ||
+        (item.commentText?.toLowerCase().includes(q) ?? false)
       );
     })
     .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+  const visibleItems = filtered.slice(0, visibleCount);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -80,11 +103,12 @@ export function SignalsView({ interactions, friends, onAddInteraction }: Signals
     onAddInteraction(newItem);
     setReelTitle('');
     setCommentText('');
+    setCategoryManuallySet(false);
     setFormSuccess(`Interação registada para ${targetFriend.name}. Probabilidades recalculadas.`);
   };
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-6 animate-view-enter">
       {/* Add New Signal Form */}
       <form
         onSubmit={handleSubmit}
@@ -95,8 +119,7 @@ export function SignalsView({ interactions, friends, onAddInteraction }: Signals
             Registar Nova Interação de Reel
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Adicione um sinal observado para recalcular imediatamente as percentagens de
-            probabilidade
+            A categoria temática é detetada automaticamente à medida que escreve o título do Reel
           </p>
         </div>
 
@@ -109,7 +132,7 @@ export function SignalsView({ interactions, friends, onAddInteraction }: Signals
               id="new-friend"
               value={friendId}
               onChange={(e) => setFriendId(e.target.value)}
-              className="h-9 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+              className="h-9 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600 transition-fast"
             >
               {friends.map((f) => (
                 <option key={f.id} value={f.id}>
@@ -127,21 +150,24 @@ export function SignalsView({ interactions, friends, onAddInteraction }: Signals
               id="new-reel-title"
               type="text"
               value={reelTitle}
-              onChange={(e) => setReelTitle(e.target.value)}
+              onChange={(e) => handleTitleChange(e.target.value)}
               placeholder="Ex.: Simulação de empréstimo para casa própria"
-              className="h-9 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+              className="h-9 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600 transition-fast"
             />
           </div>
 
           <div className="flex flex-col gap-1">
             <label htmlFor="new-category" className="text-xs font-medium text-slate-700">
-              Categoria
+              Categoria {reelTitle.length >= 4 && !categoryManuallySet ? '(Auto)' : ''}
             </label>
             <select
               id="new-category"
               value={category}
-              onChange={(e) => setCategory(e.target.value as TopicCategory)}
-              className="h-9 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+              onChange={(e) => {
+                setCategory(e.target.value as TopicCategory);
+                setCategoryManuallySet(true);
+              }}
+              className="h-9 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600 transition-fast"
             >
               {ALL_CATEGORIES.map((c) => (
                 <option key={c} value={c}>
@@ -159,7 +185,7 @@ export function SignalsView({ interactions, friends, onAddInteraction }: Signals
               id="new-signal"
               value={interactionType}
               onChange={(e) => setInteractionType(e.target.value as InteractionType)}
-              className="h-9 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+              className="h-9 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600 transition-fast"
             >
               {ALL_SIGNAL_TYPES.map((s) => (
                 <option key={s} value={s}>
@@ -182,7 +208,7 @@ export function SignalsView({ interactions, friends, onAddInteraction }: Signals
               max={100}
               value={watchPct}
               onChange={(e) => setWatchPct(e.target.value)}
-              className="h-9 px-3 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+              className="h-9 px-3 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600 transition-fast"
             />
           </div>
 
@@ -196,13 +222,13 @@ export function SignalsView({ interactions, friends, onAddInteraction }: Signals
               value={commentText}
               onChange={(e) => setCommentText(e.target.value)}
               placeholder="Ex.: Temos mesmo de experimentar este sítio"
-              className="h-9 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+              className="h-9 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600 transition-fast"
             />
           </div>
 
           <button
             type="submit"
-            className="h-9 px-4 inline-flex items-center justify-center gap-2 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors whitespace-nowrap shrink-0"
+            className="h-9 px-4 inline-flex items-center justify-center gap-2 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-fast whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" aria-hidden="true" />
             Adicionar Sinal
@@ -210,7 +236,10 @@ export function SignalsView({ interactions, friends, onAddInteraction }: Signals
         </div>
 
         {formError && (
-          <p role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+          <p
+            role="alert"
+            className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2"
+          >
             {formError}
           </p>
         )}
@@ -234,28 +263,58 @@ export function SignalsView({ interactions, friends, onAddInteraction }: Signals
               aria-label="Pesquisar registos de Reels"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Pesquisar título ou amigo..."
-              className="w-full h-9 pl-9 pr-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+              placeholder="Pesquisar título, comentário ou amigo..."
+              className="w-full h-9 pl-9 pr-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600 transition-fast"
             />
           </div>
 
-          <div className="flex items-center gap-2">
-            <label htmlFor="table-cat-filter" className="text-xs text-slate-500">
-              Tema:
-            </label>
-            <select
-              id="table-cat-filter"
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value as TopicCategory | 'all')}
-              className="h-9 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="table-sig-filter" className="text-xs text-slate-500">
+                Sinal:
+              </label>
+              <select
+                id="table-sig-filter"
+                value={signalFilter}
+                onChange={(e) => setSignalFilter(e.target.value as InteractionType | 'all')}
+                className="h-9 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+              >
+                <option value="all">Todos</option>
+                {ALL_SIGNAL_TYPES.map((s) => (
+                  <option key={s} value={s}>
+                    {SIGNAL_LABELS_PT[s]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="table-cat-filter" className="text-xs text-slate-500">
+                Tema:
+              </label>
+              <select
+                id="table-cat-filter"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value as TopicCategory | 'all')}
+                className="h-9 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+              >
+                <option value="all">Todas as categorias</option>
+                {ALL_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onExportCsv(filtered)}
+              className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-50 transition-fast whitespace-nowrap"
             >
-              <option value="all">Todas as categorias</option>
-              {ALL_CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              CSV ({filtered.length})
+            </button>
           </div>
         </div>
 
@@ -268,12 +327,13 @@ export function SignalsView({ interactions, friends, onAddInteraction }: Signals
                 <th className="py-3 px-4">Categoria</th>
                 <th className="py-3 px-4">Sinal</th>
                 <th className="py-3 px-4 text-right">Retenção</th>
-                <th className="py-3 px-6 text-right">Data</th>
+                <th className="py-3 px-4 text-right">Data</th>
+                <th className="py-3 px-6 text-right">Ações</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
-              {filtered.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
+              {visibleItems.map((item) => (
+                <tr key={item.id} className="hover:bg-slate-50/70 transition-fast">
                   <td className="py-3 px-6">
                     <p className="font-medium text-slate-900">{item.friendName}</p>
                     <p className="text-xs text-slate-500">{item.friendHandle}</p>
@@ -295,17 +355,40 @@ export function SignalsView({ interactions, friends, onAddInteraction }: Signals
                   <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-700">
                     {item.watchCompletionPct}%
                   </td>
-                  <td className="py-3 px-6 text-right font-mono tabular-nums text-xs text-slate-500 whitespace-nowrap">
+                  <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-500 whitespace-nowrap">
                     {new Date(item.timestamp).toLocaleDateString('pt-PT', {
                       day: '2-digit',
                       month: 'short',
                     })}
+                  </td>
+                  <td className="py-3 px-6 text-right">
+                    <button
+                      type="button"
+                      onClick={() => onDeleteInteraction(item.id)}
+                      aria-label={`Remover interação ${item.reelTitle}`}
+                      title="Remover registo"
+                      className="p-1.5 text-slate-400 hover:text-rose-600 rounded-md hover:bg-rose-50 transition-fast"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+
+        {filtered.length > visibleCount && (
+          <div className="p-3 border-t border-slate-100 text-center bg-slate-50/50">
+            <button
+              type="button"
+              onClick={() => setVisibleCount((prev) => prev + 25)}
+              className="px-4 py-1.5 text-xs font-medium text-indigo-600 hover:text-indigo-800"
+            >
+              Mostrar mais ({filtered.length - visibleCount} restantes)
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
