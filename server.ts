@@ -4,6 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Request, type Response } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
+import type { FriendProfile, ReelInteraction, TargetFriendConfig } from './src/types/analytics';
+import {
+  convertNormalizedEventsToInteractions,
+  normalizeInstagramPayload,
+  type CollectorSource,
+  type NormalizedInstagramEvent,
+} from './src/utils/instagramNormalizer';
 
 const PORT = 3000;
 const SESSION_COOKIE_NAME = 'sinalreel_ig_session';
@@ -13,6 +20,11 @@ const SESSION_SECRET =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
     ? process.env.SESSION_SECRET
     : crypto.randomBytes(32).toString('hex');
+
+let localIngestToken =
+  process.env.INGEST_LOCAL_TOKEN && process.env.INGEST_LOCAL_TOKEN.trim().length >= 8
+    ? process.env.INGEST_LOCAL_TOKEN.trim()
+    : `sg_local_${crypto.randomBytes(12).toString('hex')}`;
 
 const IG_WEB_APP_ID = '936619743392459';
 const IG_MOBILE_APP_ID = '1217981644879628';
@@ -129,6 +141,25 @@ function isSameOriginMutation(req: Request): boolean {
   return req.headers['x-requested-with'] === 'XMLHttpRequest';
 }
 
+function verifyIngestTokenOrSameOrigin(req: Request): boolean {
+  const headerToken =
+    typeof req.headers['x-ingest-token'] === 'string'
+      ? req.headers['x-ingest-token'].trim()
+      : typeof req.headers.authorization === 'string' &&
+          req.headers.authorization.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7).trim()
+        : '';
+
+  if (headerToken && localIngestToken) {
+    const bufA = Buffer.from(headerToken);
+    const bufB = Buffer.from(localIngestToken);
+    if (bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB)) {
+      return true;
+    }
+  }
+  return isSameOriginMutation(req);
+}
+
 function escapeHtml(input: string): string {
   return input
     .replace(/&/g, '&amp;')
@@ -230,6 +261,11 @@ async function tryFetchIgJson(
   pathOrUrl: string,
   session: { sessionId: string; csrfToken?: string; dsUserId?: string }
 ): Promise<Record<string, unknown> | null> {
+  // Proibição estrita de endpoints de Stories
+  if (/reels_tray|reels_media|\/stories\//i.test(pathOrUrl)) {
+    return null;
+  }
+
   const candidateUrls = pathOrUrl.startsWith('http')
     ? [pathOrUrl]
     : [
@@ -256,10 +292,11 @@ async function tryFetchIgJson(
 }
 
 /**
- * Queries Instagram using the user's sessionid across multiple endpoints:
- * - Current user info & following friends (`/api/v1/friendships/{dsUserId}/following/` or `/api/v1/feed/reels_tray/`)
+ * Queries Instagram using the user's sessionid across non-Story endpoints:
+ * - Current user info & following friends (`/api/v1/friendships/{dsUserId}/following/`)
  * - Friend Reels, reposts, likes & comments (`/api/v1/feed/user/{friendPk}/` and `/api/v1/feed/timeline/`)
  * - Direct inbox shared Reels (`/api/v1/direct_v2/inbox/`)
+ * Strictly excludes Stories (`reels_tray`, `reels_media`).
  */
 async function fetchInstagramSessionBundle(session: {
   sessionId: string;
@@ -285,9 +322,8 @@ async function fetchInstagramSessionBundle(session: {
     inbox: undefined as unknown,
   };
 
-  // 1. Check current user or reels tray
-  const [trayJson, currentUserJson, timelineJson, inboxJson] = await Promise.all([
-    tryFetchIgJson('/api/v1/feed/reels_tray/', session),
+  // 1. Check current user, timeline, and inbox (NO reels_tray / Stories)
+  const [currentUserJson, timelineJson, inboxJson] = await Promise.all([
     dsUserId
       ? tryFetchIgJson(`/api/v1/users/${dsUserId}/info/`, session)
       : tryFetchIgJson('/api/v1/accounts/current_user/?edit=true', session),
@@ -324,28 +360,12 @@ async function fetchInstagramSessionBundle(session: {
     }
   }
 
-  const discoveredFriendPks: Array<{ pk: string; username: string; full_name?: string; profile_pic_url?: string }> = [];
-
-  if (trayJson) {
-    anyEndpointSucceeded = true;
-    const trayArr = Array.isArray(trayJson.tray)
-      ? (trayJson.tray as Array<Record<string, unknown>>)
-      : [];
-    for (const t of trayArr) {
-      const u = t?.user as Record<string, unknown> | undefined;
-      if (u && typeof u.username === 'string') {
-        discoveredFriendPks.push({
-          pk: String(u.pk ?? u.id ?? ''),
-          username: u.username,
-          full_name: typeof u.full_name === 'string' ? u.full_name : u.username,
-          profile_pic_url: typeof u.profile_pic_url === 'string' ? u.profile_pic_url : undefined,
-        });
-      }
-      if (Array.isArray(t?.items)) {
-        (bundlePayload.feed_items as unknown[]).push(...t.items);
-      }
-    }
-  }
+  const discoveredFriendPks: Array<{
+    pk: string;
+    username: string;
+    full_name?: string;
+    profile_pic_url?: string;
+  }> = [];
 
   if (timelineJson) {
     anyEndpointSucceeded = true;
@@ -398,7 +418,6 @@ async function fetchInstagramSessionBundle(session: {
     }
   }
 
-  // Even if cloud datacenter IP was rate-limited on direct fetch, if the sessionId has a valid numeric user ID prefix (`12345678:...`), accept and store the session so the browser-side connector and sync work seamlessly!
   const hasValidSessionStructure = Boolean(dsUserId && /^\d{5,}$/.test(dsUserId));
 
   return {
@@ -413,10 +432,234 @@ async function fetchInstagramSessionBundle(session: {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '10mb' }));
+
+  // In-memory store for automated collectors (Chrome Extension + Playwright Worker)
+  const seenEventDedupeKeys = new Set<string>();
+  const storedEvents: NormalizedInstagramEvent[] = [];
+  const storedInteractions: ReelInteraction[] = [];
+  const storedFriendsMap = new Map<string, FriendProfile>();
+  let targetFriends: TargetFriendConfig[] = [];
+  let lastSyncAt: string | null = null;
+  let lastSource: CollectorSource | null = null;
+  let storiesDiscardedTotal = 0;
+  let duplicatesSkippedTotal = 0;
+
+  const setCollectorCorsHeaders = (req: Request, res: Response) => {
+    const origin = req.headers.origin;
+    if (
+      origin &&
+      (origin.startsWith('chrome-extension://') ||
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+        /^https:\/\/([a-z0-9-]+\.)?instagram\.com$/i.test(origin) ||
+        origin.endsWith('.run.app'))
+    ) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Ingest-Token, X-Requested-With'
+      );
+    }
+  };
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  // ============================================================================
+  // 1. Automated Collector Ingestion & Targets Configuration API
+  //    (Chrome Extension MV3 & Playwright Autonomous Worker)
+  // ============================================================================
+  app.options(['/api/ingest/instagram', '/api/config/targets', '/api/ingest/status'], (req, res) => {
+    setCollectorCorsHeaders(req, res);
+    res.status(204).end();
+  });
+
+  app.get('/api/config/targets', (req, res) => {
+    setCollectorCorsHeaders(req, res);
+    const hasHeaderToken = Boolean(
+      req.headers['x-ingest-token'] || req.headers.authorization
+    );
+    if (hasHeaderToken && !verifyIngestTokenOrSameOrigin(req)) {
+      res.status(401).json({ ok: false, error: 'Token de coletor inválido.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      targets: targetFriends,
+      activeUsernames: targetFriends
+        .filter((t) => t.enabled)
+        .map((t) => t.username.replace(/^@+/, '')),
+    });
+  });
+
+  app.put('/api/config/targets', (req, res) => {
+    setCollectorCorsHeaders(req, res);
+    if (!verifyIngestTokenOrSameOrigin(req)) {
+      res.status(403).json({ ok: false, error: 'Não autorizado a alterar alvos.' });
+      return;
+    }
+    const body = req.body as { targets?: unknown };
+    if (!Array.isArray(body?.targets)) {
+      res.status(400).json({ ok: false, error: 'Lista de amigos alvo inválida.' });
+      return;
+    }
+
+    const sanitized: TargetFriendConfig[] = [];
+    const seen = new Set<string>();
+    for (const raw of body.targets) {
+      if (!raw || typeof raw !== 'object') continue;
+      const r = raw as Record<string, unknown>;
+      const uname = String(r.username ?? '')
+        .trim()
+        .replace(/^@+/, '')
+        .toLowerCase();
+      if (!uname || !/^[a-z0-9._]{2,30}$/i.test(uname) || seen.has(uname)) continue;
+      seen.add(uname);
+      sanitized.push({
+        username: uname,
+        displayName:
+          typeof r.displayName === 'string' && r.displayName.trim()
+            ? r.displayName.trim()
+            : uname,
+        priority: r.priority === 'normal' ? 'normal' : 'high',
+        enabled: r.enabled !== false,
+        addedAt: typeof r.addedAt === 'string' ? r.addedAt : new Date().toISOString(),
+        lastCheckedAt: typeof r.lastCheckedAt === 'string' ? r.lastCheckedAt : undefined,
+      });
+    }
+    targetFriends = sanitized;
+    res.json({ ok: true, targets: targetFriends });
+  });
+
+  app.get('/api/ingest/status', (req, res) => {
+    setCollectorCorsHeaders(req, res);
+    const counts = {
+      repost: storedEvents.filter((e) => e.interactionType === 'repost').length,
+      like: storedEvents.filter((e) => e.interactionType === 'like').length,
+      comment: storedEvents.filter((e) => e.interactionType === 'comment').length,
+      total: storedEvents.length,
+      storiesDiscarded: storiesDiscardedTotal,
+      duplicatesSkipped: duplicatesSkippedTotal,
+    };
+
+    res.json({
+      ok: true,
+      localToken: localIngestToken,
+      lastSyncAt,
+      lastSource,
+      counts,
+      targets: targetFriends,
+      recentEvents: storedEvents.slice(0, 50),
+      interactions: storedInteractions,
+      friendsDiscovered: Array.from(storedFriendsMap.values()),
+    });
+  });
+
+  app.post('/api/ingest/instagram', (req, res) => {
+    setCollectorCorsHeaders(req, res);
+    if (!verifyIngestTokenOrSameOrigin(req)) {
+      res.status(401).json({
+        ok: false,
+        error: 'UNAUTHORIZED_COLLECTOR_TOKEN',
+        message: 'Token local de ingestão inválido ou em falta (X-Ingest-Token).',
+      });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    if (!body || typeof body !== 'object') {
+      res.status(400).json({
+        ok: false,
+        error: 'EMPTY_PAYLOAD',
+        message: 'Payload JSON vazio ou inválido.',
+      });
+      return;
+    }
+
+    const source: CollectorSource =
+      body.source === 'playwright' ? 'playwright' : 'extension';
+    const endpointUrl =
+      typeof body.url === 'string'
+        ? body.url
+        : typeof body.endpointUrl === 'string'
+          ? body.endpointUrl
+          : undefined;
+    const targetFriendUsername =
+      typeof body.targetFriendUsername === 'string'
+        ? body.targetFriendUsername
+        : typeof body.targetFriend === 'string'
+          ? body.targetFriend
+          : undefined;
+
+    const normResult = normalizeInstagramPayload(body, {
+      source,
+      endpointUrl,
+      targetFriendUsername,
+      existingDedupeKeys: seenEventDedupeKeys,
+    });
+
+    storiesDiscardedTotal += normResult.storiesDiscardedCount;
+    duplicatesSkippedTotal += normResult.duplicatesSkippedCount;
+
+    const newInteractions = convertNormalizedEventsToInteractions(normResult.events);
+
+    if (normResult.events.length > 0) {
+      storedEvents.unshift(...normResult.events);
+      if (storedEvents.length > 1000) storedEvents.length = 1000;
+    }
+    if (newInteractions.length > 0) {
+      storedInteractions.unshift(...newInteractions);
+      if (storedInteractions.length > 1000) storedInteractions.length = 1000;
+    }
+    for (const f of normResult.friendsDiscovered) {
+      storedFriendsMap.set(f.id, f);
+      // Auto-register discovered friend in targetFriends if not already present
+      const cleanUname = f.handle.replace(/^@+/, '').toLowerCase();
+      if (cleanUname && !targetFriends.some((t) => t.username === cleanUname)) {
+        targetFriends.push({
+          username: cleanUname,
+          displayName: f.name,
+          priority: 'high',
+          enabled: true,
+          addedAt: new Date().toISOString(),
+          lastCheckedAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    if (targetFriendUsername) {
+      const cleanTarget = targetFriendUsername.replace(/^@+/, '').toLowerCase();
+      targetFriends = targetFriends.map((t) =>
+        t.username === cleanTarget ? { ...t, lastCheckedAt: new Date().toISOString() } : t
+      );
+    }
+
+    lastSyncAt = new Date().toISOString();
+    lastSource = source;
+
+    const counts = {
+      repost: storedEvents.filter((e) => e.interactionType === 'repost').length,
+      like: storedEvents.filter((e) => e.interactionType === 'like').length,
+      comment: storedEvents.filter((e) => e.interactionType === 'comment').length,
+      total: storedEvents.length,
+      storiesDiscarded: storiesDiscardedTotal,
+      duplicatesSkipped: duplicatesSkippedTotal,
+    };
+
+    res.json({
+      ok: true,
+      extractedCount: normResult.events.length,
+      storiesDiscardedCount: normResult.storiesDiscardedCount,
+      duplicatesSkippedCount: normResult.duplicatesSkippedCount,
+      events: normResult.events,
+      interactions: newInteractions,
+      friendsDiscovered: normResult.friendsDiscovered,
+      counts,
+      lastSyncAt,
+      lastSource,
+    });
   });
 
   app.get('/api/auth/instagram/status', (req, res) => {
@@ -925,11 +1168,11 @@ async function startServer() {
       });
 
       const prompt = [
-        `Analisa as seguintes interações reais com Instagram Reels (gostos, comentários, partilhas em DM e replays) de: ${body.targetName} (${String(
+        `Analisa as seguintes interações reais em Reels e publicações do Instagram (republicações/reposts, comentários, gostos, partilhas em DM e replays) de: ${body.targetName} (${String(
           body.targetHandle ?? ''
         )}).`,
         knownContext,
-        'Com base nos sinais comportamentais e no que se sabe desta pessoa (Partilhas por DM e Guardados têm intenção muito superior a Gostos; Replays e elevada retenção indicam fixação cognitiva; comentários revelam opinião ativa), faz suposições fundamentadas e gera uma estimativa probabilística detalhada em Português Europeu.',
+        'Com base nos sinais comportamentais e no que se sabe desta pessoa (Republicações/Reposts e Comentários são sinais fortes e determinísticos de intenção e opinião ativa; Partilhas por DM e Guardados refletem planeamento; Gostos isolados são apenas sinais complementares de afinidade), faz suposições fundamentadas e gera uma estimativa probabilística detalhada em Português Europeu.',
         'Regras:',
         '- Todas as probabilidades (probabilityPct, confidencePct, currentProbabilityPct) devem estar entre 1 e 99.',
         '- growthDeltaPct deve variar entre -40 e 140.',

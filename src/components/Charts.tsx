@@ -443,6 +443,7 @@ export const EmergingInterestsLineChart = memo(function EmergingInterestsLineCha
 interface SignalMatrixProps {
   signalMatrix: Array<{
     category: TopicCategory;
+    repost: number;
     dm_share: number;
     save: number;
     replay: number;
@@ -459,6 +460,7 @@ export const SignalBreakdownChart = memo(function SignalBreakdownChart({
   const [hoveredCat, setHoveredCat] = useState<TopicCategory | null>(null);
 
   const legend = [
+    { key: 'repost', label: 'Repost', color: '#312E81' },
     { key: 'dm_share', label: 'Partilha DM', color: '#4F46E5' },
     { key: 'save', label: 'Guardado', color: '#0D9488' },
     { key: 'replay', label: 'Replay', color: '#D97706' },
@@ -468,7 +470,15 @@ export const SignalBreakdownChart = memo(function SignalBreakdownChart({
 
   const maxCount = Math.max(
     1,
-    ...signalMatrix.map((row) => row.dm_share + row.save + row.replay + row.comment + row.like)
+    ...signalMatrix.map(
+      (row) =>
+        (row.repost ?? 0) +
+        row.dm_share +
+        row.save +
+        row.replay +
+        row.comment +
+        row.like
+    )
   );
 
   return (
@@ -479,7 +489,7 @@ export const SignalBreakdownChart = memo(function SignalBreakdownChart({
             Profundidade de Sinais por Tema
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Partilhas DM e Guardados pesam 3.2×–3.8× mais na estimativa de planos
+            Reposts (4.2×), Partilhas DM (3.8×) e Comentários (2.9×) têm maior peso determinístico
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
@@ -498,7 +508,13 @@ export const SignalBreakdownChart = memo(function SignalBreakdownChart({
 
       <div className="flex flex-col gap-3.5">
         {signalMatrix.map((row) => {
-          const total = row.dm_share + row.save + row.replay + row.comment + row.like;
+          const total =
+            (row.repost ?? 0) +
+            row.dm_share +
+            row.save +
+            row.replay +
+            row.comment +
+            row.like;
           const isHovered = hoveredCat === row.category;
 
           return (
@@ -522,7 +538,7 @@ export const SignalBreakdownChart = memo(function SignalBreakdownChart({
               <div className="w-full h-3.5 bg-slate-100 rounded-sm overflow-hidden flex">
                 {total > 0 &&
                   legend.map((seg) => {
-                    const count = row[seg.key];
+                    const count = row[seg.key] ?? 0;
                     if (count === 0) return null;
                     const widthPct = (count / maxCount) * 100;
                     return (
@@ -538,8 +554,8 @@ export const SignalBreakdownChart = memo(function SignalBreakdownChart({
 
               {isHovered && total > 0 && (
                 <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-                  DM: {row.dm_share} · Guardados: {row.save} · Replays: {row.replay} · Comentários:{' '}
-                  {row.comment} · Gostos: {row.like}
+                  Reposts: {row.repost ?? 0} · DM: {row.dm_share} · Guardados: {row.save} · Replays:{' '}
+                  {row.replay} · Comentários: {row.comment} · Gostos: {row.like}
                 </p>
               )}
             </div>

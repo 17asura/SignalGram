@@ -21,6 +21,7 @@ export const ALL_CATEGORIES: TopicCategory[] = [
 ];
 
 export const ALL_SIGNAL_TYPES: InteractionType[] = [
+  'repost',
   'dm_share',
   'save',
   'replay',
@@ -29,6 +30,7 @@ export const ALL_SIGNAL_TYPES: InteractionType[] = [
 ];
 
 export const SIGNAL_LABELS_PT: Record<InteractionType, string> = {
+  repost: 'Repost',
   dm_share: 'Partilha DM',
   save: 'Guardado',
   replay: 'Replay',
@@ -36,11 +38,13 @@ export const SIGNAL_LABELS_PT: Record<InteractionType, string> = {
   like: 'Gosto',
 };
 
+// Reposts e Comentários têm peso analítico determinístico substancialmente superior a Gostos isolados
 export const SIGNAL_WEIGHTS: Record<InteractionType, number> = {
+  repost: 4.2,
   dm_share: 3.8,
   save: 3.2,
+  comment: 2.9,
   replay: 2.4,
-  comment: 2.1,
   like: 1.0,
 };
 
@@ -107,6 +111,10 @@ export function computeInteractionWeight(
           ? 0.95
           : 0.78;
   const replayBonus = 1 + Math.min(3, Math.max(0, interaction.replayCount - 1)) * 0.14;
+  const commentBonus =
+    interaction.interactionType === 'comment' && interaction.commentText && interaction.commentText.length > 8
+      ? 1.18
+      : 1.0;
 
   const ts = getTimestampMs(interaction.timestamp);
   const ageDays = Number.isFinite(ts)
@@ -114,7 +122,7 @@ export function computeInteractionWeight(
     : 30;
   const recencyDecay = Math.exp(-ageDays / 35);
 
-  return baseWeight * watchFactor * replayBonus * recencyDecay;
+  return baseWeight * watchFactor * replayBonus * commentBonus * recencyDecay;
 }
 
 export function filterInteractions(
@@ -160,16 +168,28 @@ function buildHypothesesForBucket(
       categoryScores.set(item.category, entry);
     }
     let w = computeInteractionWeight(item, referenceNowMs);
-    if (mode === 'plan' && (item.interactionType === 'dm_share' || item.interactionType === 'save')) {
-      w *= 1.35;
+    const isDeterministicSignal =
+      item.interactionType === 'repost' ||
+      item.interactionType === 'comment' ||
+      item.interactionType === 'dm_share' ||
+      item.interactionType === 'save';
+
+    if (mode === 'plan' && isDeterministicSignal) {
+      w *= item.interactionType === 'repost' ? 1.45 : 1.35;
     }
-    if (mode === 'thought' && (item.interactionType === 'replay' || item.watchCompletionPct >= 85)) {
-      w *= 1.25;
+    if (
+      mode === 'thought' &&
+      (item.interactionType === 'repost' ||
+        item.interactionType === 'comment' ||
+        item.interactionType === 'replay' ||
+        item.watchCompletionPct >= 85)
+    ) {
+      w *= item.interactionType === 'repost' || item.interactionType === 'comment' ? 1.35 : 1.25;
     }
 
     entry.score += w;
     entry.count += 1;
-    if (item.interactionType === 'dm_share' || item.interactionType === 'save') {
+    if (isDeterministicSignal) {
       entry.highIntentCount += 1;
     }
     if (entry.topReels.length < 2 && !entry.topReels.includes(item.reelTitle)) {
@@ -201,11 +221,11 @@ function buildHypothesesForBucket(
     const template = CATEGORY_THOUGHT_TEMPLATES[category];
 
     const interactionLabel = data.count === 1 ? '1 interação' : `${data.count} interações`;
-    const signalLabel = data.highIntentCount === 1 ? '1 sinal' : `${data.highIntentCount} sinais`;
+    const signalLabel = data.highIntentCount === 1 ? '1 sinal forte' : `${data.highIntentCount} sinais fortes`;
     const rationale =
       mode === 'thought'
         ? `${interactionLabel} em ${category} (ex.: "${data.topReels[0] ?? 'Reel analisado'}").`
-        : `${signalLabel} de alta intenção (Guardado/DM) em ${category}.`;
+        : `${signalLabel} (Repost/Comentário/Guardado/DM) em ${category}.`;
 
     return {
       id: `${mode}-${category}-${idx}`,
@@ -348,6 +368,7 @@ export function computeFriendAnalysis(
   >
 ): FriendComputedAnalysis {
   const signalBreakdown: Record<InteractionType, number> = {
+    repost: 0,
     dm_share: 0,
     save: 0,
     replay: 0,
@@ -493,6 +514,7 @@ export function computeDashboardAnalytics(
   const catAgg = new Map<
     TopicCategory,
     {
+      repost: number;
       dm_share: number;
       save: number;
       replay: number;
@@ -505,6 +527,7 @@ export function computeDashboardAnalytics(
 
   for (const cat of ALL_CATEGORIES) {
     catAgg.set(cat, {
+      repost: 0,
       dm_share: 0,
       save: 0,
       replay: 0,
@@ -520,7 +543,7 @@ export function computeDashboardAnalytics(
     totalWeightedAll += w;
     const row = catAgg.get(item.category);
     if (row) {
-      row[item.interactionType] += 1;
+      row[item.interactionType] = (row[item.interactionType] ?? 0) + 1;
       row.weighted += w;
       row.count += 1;
     }
@@ -531,6 +554,7 @@ export function computeDashboardAnalytics(
     const row = catAgg.get(category)!;
     return {
       category,
+      repost: row.repost,
       dm_share: row.dm_share,
       save: row.save,
       replay: row.replay,

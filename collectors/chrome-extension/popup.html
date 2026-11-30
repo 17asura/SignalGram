@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="pt-PT">
+  <head>
+    <meta charset="UTF-8" />
+    <title>SignalGram Collector</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        width: 340px;
+        margin: 0;
+        padding: 16px;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        background: #f8fafc;
+        color: #0f172a;
+        font-size: 12px;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding-bottom: 12px;
+        border-bottom: 1px solid #e2e8f0;
+        margin-bottom: 12px;
+      }
+      .title {
+        font-size: 14px;
+        font-weight: 700;
+        color: #0f172a;
+      }
+      .badge {
+        font-size: 10px;
+        font-weight: 600;
+        color: #4f46e5;
+        background: #eef2ff;
+        padding: 2px 8px;
+        border-radius: 6px;
+      }
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        margin-bottom: 10px;
+      }
+      label {
+        font-weight: 600;
+        color: #334155;
+      }
+      input[type='text'],
+      input[type='password'],
+      select,
+      textarea {
+        width: 100%;
+        padding: 7px 9px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        font-size: 12px;
+        background: #ffffff;
+        color: #0f172a;
+      }
+      textarea {
+        resize: vertical;
+        min-height: 52px;
+        font-family: monospace;
+      }
+      .toggle-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 10px;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        margin-bottom: 10px;
+      }
+      .status-box {
+        padding: 10px;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        margin-bottom: 12px;
+        line-height: 1.45;
+      }
+      .status-label {
+        font-size: 11px;
+        color: #64748b;
+      }
+      .status-value {
+        font-weight: 600;
+        color: #0f172a;
+        margin-top: 2px;
+      }
+      .btn-row {
+        display: flex;
+        gap: 8px;
+      }
+      button {
+        flex: 1;
+        padding: 8px 10px;
+        border: none;
+        border-radius: 6px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .btn-primary {
+        background: #4f46e5;
+        color: #ffffff;
+      }
+      .btn-primary:hover {
+        background: #4338ca;
+      }
+      .btn-secondary {
+        background: #ffffff;
+        color: #334155;
+        border: 1px solid #cbd5e1;
+      }
+      .btn-secondary:hover {
+        background: #f1f5f9;
+      }
+      .scope-note {
+        margin-top: 10px;
+        font-size: 10px;
+        color: #64748b;
+        text-align: center;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="header">
+      <span class="title">SignalGram Collector</span>
+      <span class="badge">Reposts · Reels · Likes</span>
+    </div>
+
+    <div class="field">
+      <label for="backendUrl">URL do Backend Local SignalGram</label>
+      <input id="backendUrl" type="text" placeholder="http://localhost:3000" />
+    </div>
+
+    <div class="field">
+      <label for="ingestToken">Token Local de Autenticação (X-Ingest-Token)</label>
+      <input id="ingestToken" type="password" placeholder="sg_local_..." />
+    </div>
+
+    <div class="toggle-row">
+      <label for="scheduledEnabled">Recolha Agendada de Reposts (1–2x/dia)</label>
+      <input id="scheduledEnabled" type="checkbox" checked />
+    </div>
+
+    <div class="field">
+      <label for="priorityFriends">Amigos Prioritários (1 por linha ou vírgula)</label>
+      <textarea
+        id="priorityFriends"
+        placeholder="ines.martins, tiago.ferreira, mariana.silva"
+      ></textarea>
+    </div>
+
+    <div class="status-box">
+      <div class="status-label">Estado do Último Envio</div>
+      <div id="lastSyncStatus" class="status-value">A carregar...</div>
+      <div id="lastSyncMeta" class="status-label" style="margin-top: 4px"></div>
+    </div>
+
+    <div class="btn-row">
+      <button id="saveBtn" class="btn-primary" type="button">Guardar Config</button>
+      <button id="runNowBtn" class="btn-secondary" type="button">Verificar Reposts</button>
+    </div>
+
+    <div class="scope-note">
+      Recolhe apenas Reposts, Gostos e Comentários em Reels/Posts. Stories são ignorados.
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

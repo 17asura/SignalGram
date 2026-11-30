@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "SignalGram Collector — Instagram Reposts, Reels, Likes & Comments",
+  "version": "1.0.0",
+  "description": "Coletor passivo e agendado de Republicações (Reposts), Gostos e Comentários em Reels/Posts dos seus amigos para o SignalGram.",
+  "permissions": [
+    "storage",
+    "alarms",
+    "tabs",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://*.instagram.com/*",
+    "http://localhost:3000/*",
+    "http://127.0.0.1:3000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "SignalGram Collector",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*.instagram.com/*"],
+      "js": ["inject.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://*.instagram.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    }
+  ]
+}

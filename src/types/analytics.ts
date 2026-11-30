@@ -1,4 +1,4 @@
-export type InteractionType = 'dm_share' | 'save' | 'replay' | 'comment' | 'like';
+export type InteractionType = 'repost' | 'dm_share' | 'save' | 'replay' | 'comment' | 'like';
 
 export type TopicCategory =
   | 'Viagens & Mudança'
@@ -25,6 +25,11 @@ export interface ReelInteraction {
   commentText?: string;
   timestamp: string;
   durationSeconds: number;
+  mediaType?: 'reel' | 'post';
+  audioTitle?: string;
+  mediaUrl?: string;
+  hashtags?: string[];
+  collectorSource?: 'extension' | 'playwright' | 'manual';
 }
 
 export interface ProbabilityHypothesis {
@@ -103,6 +108,7 @@ export interface CircleDashboardAnalytics {
   weekLabels: string[];
   signalMatrix: Array<{
     category: TopicCategory;
+    repost: number;
     dm_share: number;
     save: number;
     replay: number;
@@ -129,3 +135,28 @@ export interface InstagramAccountStatus {
     source: 'browser_session' | 'oauth';
   };
 }
+
+export interface TargetFriendConfig {
+  username: string;
+  displayName?: string;
+  priority: 'high' | 'normal';
+  enabled: boolean;
+  addedAt: string;
+  lastCheckedAt?: string;
+}
+
+export interface CollectorIngestionStatus {
+  localToken: string;
+  lastSyncAt: string | null;
+  lastSource: 'extension' | 'playwright' | null;
+  counts: {
+    repost: number;
+    like: number;
+    comment: number;
+    total: number;
+    storiesDiscarded: number;
+    duplicatesSkipped: number;
+  };
+  targets: TargetFriendConfig[];
+}
+

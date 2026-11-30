@@ -584,6 +584,7 @@ export function FriendsView({
                     onChange={(e) => setSimSignalType(e.target.value as InteractionType)}
                     className="w-full h-9 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600"
                   >
+                    <option value="repost">Repost</option>
                     <option value="dm_share">Partilha DM</option>
                     <option value="save">Guardado</option>
                     <option value="replay">Replay</option>
@@ -641,7 +642,7 @@ export function FriendsView({
                 </h3>
                 <div className="flex flex-col gap-2.5">
                   {(
-                    ['dm_share', 'save', 'replay', 'comment', 'like'] as const
+                    ['repost', 'dm_share', 'save', 'replay', 'comment', 'like'] as const
                   ).map((sig) => {
                     const count = active.signalBreakdown[sig] ?? 0;
                     const pct =

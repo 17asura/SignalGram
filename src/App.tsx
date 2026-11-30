@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BarChart3, Film, Instagram, Menu, Search, Users, X } from 'lucide-react';
+import { BarChart3, Database, Film, Instagram, Menu, Search, Users, X } from 'lucide-react';
+import { CollectorsView } from './components/CollectorsView';
 import { CommandPalette } from './components/CommandPalette';
 import { ConnectModal } from './components/ConnectModal';
 import { FriendsView } from './components/FriendsView';
@@ -7,6 +8,7 @@ import { OverviewView } from './components/OverviewView';
 import { SignalsView } from './components/SignalsView';
 import type {
   AnalyticsFilter,
+  CollectorIngestionStatus,
   FriendComputedAnalysis,
   FriendProfile,
   InstagramAccountStatus,
@@ -26,12 +28,13 @@ import {
   parseInstagramWebApiPayload,
 } from './utils/instagramParser';
 
-type NavTab = 'overview' | 'friends' | 'signals';
+type NavTab = 'overview' | 'friends' | 'signals' | 'collectors';
 
 const TAB_LABELS: Record<NavTab, string> = {
   overview: 'Visão Geral',
   friends: 'Amigos e Perfis',
   signals: 'Sinais de Reels',
+  collectors: 'Fontes de Dados & Recolha',
 };
 
 const LEGACY_DEMO_KEYS = [
@@ -163,7 +166,7 @@ export default function App() {
     }
   }, [aiOverrides]);
 
-  // Global keyboard shortcuts (Ctrl+K / Cmd+K, Alt+1..3, Escape)
+  // Global keyboard shortcuts (Ctrl+K / Cmd+K, Alt+1..4, Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -184,6 +187,11 @@ export default function App() {
       if (e.altKey && e.key === '3') {
         e.preventDefault();
         setActiveTab('signals');
+        return;
+      }
+      if (e.altKey && e.key === '4') {
+        e.preventDefault();
+        setActiveTab('collectors');
         return;
       }
       if (e.key === 'Escape') {
@@ -211,6 +219,34 @@ export default function App() {
     },
     []
   );
+
+  // Poll /api/ingest/status so events pushed by Chrome Extension or Playwright Worker automatically hydrate the app
+  useEffect(() => {
+    const syncCollectorEvents = async () => {
+      try {
+        const resp = await fetch('/api/ingest/status');
+        if (!resp.ok) return;
+        const data = (await resp.json()) as CollectorIngestionStatus & {
+          interactions?: ReelInteraction[];
+          friends?: FriendProfile[];
+        };
+        if (
+          (data.interactions && data.interactions.length > 0) ||
+          (data.friends && data.friends.length > 0)
+        ) {
+          handleImportParsedData(data.interactions ?? [], data.friends ?? []);
+        }
+      } catch {
+        // Non-blocking poll
+      }
+    };
+
+    void syncCollectorEvents();
+    const interval = window.setInterval(() => {
+      void syncCollectorEvents();
+    }, 3500);
+    return () => window.clearInterval(interval);
+  }, [handleImportParsedData]);
 
   const fetchAccountStatus = useCallback(async () => {
     try {
@@ -676,6 +712,7 @@ export default function App() {
     { id: 'overview', label: 'Visão Geral', icon: BarChart3 },
     { id: 'friends', label: 'Amigos e Perfis', icon: Users },
     { id: 'signals', label: 'Sinais de Reels', icon: Film },
+    { id: 'collectors', label: 'Fontes de Dados & Recolha', icon: Database },
   ];
 
   const activeFriendName =
@@ -758,7 +795,7 @@ export default function App() {
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{item.label}</span>
+                  <span className="truncate">{item.label}</span>
                 </button>
               );
             })}
@@ -884,6 +921,14 @@ export default function App() {
               onAddInteraction={handleAddInteraction}
               onDeleteInteraction={handleDeleteInteraction}
               onExportCsv={(items) => handleExportCsv(items)}
+            />
+          )}
+
+          {activeTab === 'collectors' && (
+            <CollectorsView
+              friends={friends}
+              interactions={interactions}
+              onIngestNormalizedData={handleImportParsedData}
             />
           )}
         </main>

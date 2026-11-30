@@ -1,0 +1,16 @@
+{
+  "name": "signalgram-playwright-worker",
+  "version": "1.0.0",
+  "description": "Worker autónomo Playwright para recolha passiva via page.on('response') de Reposts, Reels, Gostos e Comentários de amigos para o SignalGram (com exclusão total de Stories).",
+  "type": "module",
+  "scripts": {
+    "start": "node worker.js",
+    "login": "node worker.js --login",
+    "job:reposts": "node worker.js --job=reposts",
+    "job:reels": "node worker.js --job=reels",
+    "xvfb:start": "xvfb-run --auto-servernum --server-args='-screen 0 1440x900x24' node worker.js"
+  },
+  "dependencies": {
+    "playwright": "^1.51.0"
+  }
+}

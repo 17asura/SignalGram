@@ -366,4 +366,140 @@ test('parseInstagramWebApiPayload extracts friend Reels, reposts, likes, and com
   }
 });
 
+test('instagramNormalizer strictly discards Stories and extracts repost, comment, and like events with deduplication and weighting', async () => {
+  const { normalizeInstagramPayload, convertNormalizedEventsToInteractions } = await import(
+    './instagramNormalizer'
+  );
+
+  // 1. Story endpoint URL is completely discarded
+  const storyEndpointRes = normalizeInstagramPayload(
+    { tray: [{ id: 'story_123', user: { username: 'ines.martins' } }] },
+    {
+      endpointUrl: 'https://www.instagram.com/api/v1/feed/reels_tray/',
+      source: 'extension',
+    }
+  );
+  assert.equal(storyEndpointRes.events.length, 0);
+  assert.ok(storyEndpointRes.storiesDiscardedCount > 0);
+
+  // 2. GraphQL payload containing a repost Reel (with social context like + comment) and a Story node
+  const mixedGraphqlPayload = {
+    data: {
+      xdt_api__v1__clips__home__connection_v2: {
+        edges: [
+          {
+            node: {
+              media: {
+                pk: '3510992817261',
+                code: 'C_TOKYO_REPOST_2027',
+                media_type: 2,
+                product_type: 'clips',
+                taken_at: Math.floor((NOW - 1200 * 1000) / 1000),
+                user: { username: 'japao.explorer', full_name: 'Japão Explorer' },
+                caption: {
+                  text: 'Roteiro de 14 dias no Japão: Tóquio e Quioto #japao #viagem2027',
+                },
+                clips_metadata: {
+                  music_info: {
+                    music_asset_info: {
+                      title: 'Tokyo Drift Lo-Fi',
+                      display_artist: 'Kitsune Beats',
+                    },
+                  },
+                },
+                reposted_by: {
+                  pk: '99101',
+                  username: 'mariana.silva',
+                  full_name: 'Mariana Silva',
+                },
+                social_context: [
+                  {
+                    context_type: 'liked_by',
+                    social_context_users: [
+                      {
+                        pk: '99102',
+                        username: 'tiago.ferreira',
+                        full_name: 'Tiago Ferreira',
+                      },
+                    ],
+                  },
+                ],
+                preview_comments: [
+                  {
+                    pk: 'c_99812',
+                    text: 'Temos mesmo de marcar os voos para abril!',
+                    created_at: Math.floor((NOW - 600 * 1000) / 1000),
+                    user: {
+                      pk: '99101',
+                      username: 'mariana.silva',
+                      full_name: 'Mariana Silva',
+                    },
+                  },
+                ],
+              },
+            },
+          },
+          {
+            node: {
+              media: {
+                pk: '999999999',
+                code: 'STORY_IGNORED_01',
+                product_type: 'story',
+                reel_type: 'story_reel',
+                expiring_at: 1899999999,
+                user: { username: 'mariana.silva' },
+                caption: { text: 'Story temporário que deve ser ignorado' },
+              },
+            },
+          },
+        ],
+      },
+    },
+  };
+
+  const dedupeSet = new Set<string>();
+  const normRes = normalizeInstagramPayload(mixedGraphqlPayload, {
+    endpointUrl: 'https://www.instagram.com/graphql/query',
+    source: 'extension',
+    existingDedupeKeys: dedupeSet,
+  });
+
+  // Story node must be discarded; repost, like, and comment must be extracted
+  assert.equal(normRes.storiesDiscardedCount, 1);
+  assert.equal(normRes.events.length, 3);
+  assert.equal(normRes.events.filter((e) => e.interactionType === 'repost').length, 1);
+  assert.equal(normRes.events.filter((e) => e.interactionType === 'comment').length, 1);
+  assert.equal(normRes.events.filter((e) => e.interactionType === 'like').length, 1);
+
+  const repostEv = normRes.events.find((e) => e.interactionType === 'repost');
+  assert.ok(repostEv);
+  assert.equal(repostEv.friendUsername, 'mariana.silva');
+  assert.equal(repostEv.mediaType, 'reel');
+  assert.ok(repostEv.audioTitle?.includes('Tokyo Drift Lo-Fi'));
+  assert.ok(repostEv.hashtags.includes('#japao'));
+
+  // Re-running with the same dedupeSet must skip all 3 duplicate events
+  const dupRes = normalizeInstagramPayload(mixedGraphqlPayload, {
+    endpointUrl: 'https://www.instagram.com/graphql/query',
+    source: 'extension',
+    existingDedupeKeys: dedupeSet,
+  });
+  assert.equal(dupRes.events.length, 0);
+  assert.equal(dupRes.duplicatesSkippedCount, 3);
+
+  // Convert to interactions and verify analytical weight: repost > comment > like
+  const converted = convertNormalizedEventsToInteractions(normRes.events);
+  const repostInteraction = converted.find((i) => i.interactionType === 'repost')!;
+  const commentInteraction = converted.find((i) => i.interactionType === 'comment')!;
+  const likeInteraction = converted.find((i) => i.interactionType === 'like')!;
+
+  const wRepost = computeInteractionWeight(repostInteraction, NOW);
+  const wComment = computeInteractionWeight(commentInteraction, NOW);
+  const wLike = computeInteractionWeight(likeInteraction, NOW);
+
+  assert.ok(wRepost > wComment, 'Repost weight must exceed comment weight');
+  assert.ok(wComment > wLike * 2, 'Comment weight must significantly exceed isolated like weight');
+});
+
+
 

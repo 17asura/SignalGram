@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
+  Database,
   Download,
   Film,
   Instagram,
@@ -16,7 +17,7 @@ interface CommandPaletteProps {
   isOpen: boolean;
   onClose: () => void;
   friendAnalyses: FriendComputedAnalysis[];
-  onNavigateTab: (tab: 'overview' | 'friends' | 'signals') => void;
+  onNavigateTab: (tab: 'overview' | 'friends' | 'signals' | 'collectors') => void;
   onSelectFriend: (friendId: string) => void;
   onRunAiForFriend: (friendId: string) => void;
   onSetTimeframe: (days: TimeframeDays) => void;
@@ -88,6 +89,16 @@ export function CommandPalette({
       icon: Film,
       run: () => {
         onNavigateTab('signals');
+        onClose();
+      },
+    },
+    {
+      id: 'nav-collectors',
+      label: 'Fontes de Dados & Recolha — Extensão Chrome / Playwright (Atalho: Alt+4)',
+      keywords: 'fontes dados recolha coletores extensao chrome playwright json devtools reposts',
+      icon: Database,
+      run: () => {
+        onNavigateTab('collectors');
         onClose();
       },
     },

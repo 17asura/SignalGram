@@ -92,6 +92,9 @@ export function normalizeInteractionType(raw: unknown): InteractionType {
   if (typeof raw !== 'string') return 'like';
   const v = raw.trim().toLowerCase();
   if (ALL_SIGNAL_TYPES.includes(v as InteractionType)) return v as InteractionType;
+  if (v.includes('repost') || v.includes('republica')) {
+    return 'repost';
+  }
   if (
     v.includes('share') ||
     v.includes('partilha') ||
@@ -391,7 +394,7 @@ export function parseInstagramWebApiPayload(
     registerFriend(uname, fname, pic, 'Amigo no Instagram');
   }
 
-  // Helper to ingest a single media/Reel object (from feed, reels_tray, or friend_feeds)
+  // Helper to ingest a single media/Reel object (from feed or friend_feeds — strictly excluding Stories)
   const ingestMediaNode = (
     rawEntry: Record<string, unknown>,
     fIdx: number,
@@ -404,6 +407,20 @@ export function parseInstagramWebApiPayload(
           ? (rawEntry.media as Record<string, unknown>)
           : rawEntry;
     if (!media || typeof media !== 'object') return;
+
+    // Exclusão estrita de objetos de Stories
+    const productType = String(media.product_type ?? media.media_product_type ?? '').toLowerCase();
+    const reelType = String(media.reel_type ?? media.story_type ?? '').toLowerCase();
+    if (
+      productType === 'story' ||
+      productType === 'stories' ||
+      reelType.includes('story') ||
+      media.expiring_at !== undefined ||
+      media.story_cta !== undefined ||
+      media.is_reel_media === true
+    ) {
+      return;
+    }
 
     const captionObj =
       media.caption && typeof media.caption === 'object'
@@ -429,7 +446,10 @@ export function parseInstagramWebApiPayload(
         ? new Date(rawTakenAt > 1e11 ? rawTakenAt : rawTakenAt * 1000).toISOString()
         : new Date().toISOString();
 
-    // If this media belongs to a friend's feed/repost or reels_tray, record their Reel publication / repost / story share!
+    const isExplicitRepost = Boolean(
+      media.repost_context || media.reposted_by || media.repost_info || media.is_repost
+    );
+
     const authorFriend =
       explicitFriend ??
       (ownerUsername
@@ -437,7 +457,7 @@ export function parseInstagramWebApiPayload(
             ownerUsername,
             typeof ownerObj?.full_name === 'string' ? ownerObj.full_name : ownerUsername,
             typeof ownerObj?.profile_pic_url === 'string' ? ownerObj.profile_pic_url : undefined,
-            'Publicou / Republicou Reel'
+            isExplicitRepost ? 'Republicou Reel/Post' : 'Publicou / Republicou Reel'
           )
         : null);
 
@@ -451,10 +471,12 @@ export function parseInstagramWebApiPayload(
         reelTitle: title,
         creatorHandle,
         category: inferCategory(title),
-        interactionType: 'dm_share',
-        watchCompletionPct: 97,
-        replayCount: 2,
-        commentText: 'Publicação / Republicação de Reel do amigo',
+        interactionType: isExplicitRepost ? 'repost' : 'dm_share',
+        watchCompletionPct: 98,
+        replayCount: isExplicitRepost ? 3 : 2,
+        commentText: isExplicitRepost
+          ? 'Republicação (Repost) de Reel/Post'
+          : 'Publicação / Republicação de Reel do amigo',
         timestamp: mediaTimestamp,
         durationSeconds: Number(media.video_duration ?? 30) || 30,
       });
@@ -556,34 +578,15 @@ export function parseInstagramWebApiPayload(
     });
   }
 
-  // 4. Parse Feed / Reels Tray / Timeline items (`items`, `feed_items`, `tray`, `clips`)
+  // 4. Parse Feed / Timeline / Reposts items (`items`, `feed_items`, `clips`, `reposts`) — NEVER Stories/tray
   const feedItems = [
     ...(Array.isArray(obj.items) ? (obj.items as Array<Record<string, unknown>>) : []),
     ...(Array.isArray(obj.feed_items) ? (obj.feed_items as Array<Record<string, unknown>>) : []),
     ...(Array.isArray(obj.clips) ? (obj.clips as Array<Record<string, unknown>>) : []),
+    ...(Array.isArray(obj.reposts) ? (obj.reposts as Array<Record<string, unknown>>) : []),
   ];
 
   feedItems.forEach((rawEntry, fIdx) => ingestMediaNode(rawEntry, fIdx));
-
-  if (Array.isArray(obj.tray)) {
-    (obj.tray as Array<Record<string, unknown>>).forEach((trayItem, tIdx) => {
-      if (!trayItem || typeof trayItem !== 'object') return;
-      const u = trayItem.user as Record<string, unknown> | undefined;
-      let trayFriend: FriendProfile | undefined;
-      if (u && typeof u.username === 'string') {
-        trayFriend = registerFriend(
-          u.username,
-          typeof u.full_name === 'string' ? u.full_name : u.username,
-          typeof u.profile_pic_url === 'string' ? u.profile_pic_url : undefined,
-          'Partilhou nas Stories / Reels'
-        );
-      }
-      const tItems = Array.isArray(trayItem.items)
-        ? (trayItem.items as Array<Record<string, unknown>>)
-        : [];
-      tItems.forEach((it, idx) => ingestMediaNode(it, 5000 + tIdx * 50 + idx, trayFriend));
-    });
-  }
 
   // 5. Parse DOM items extracted from visible Instagram page (`dom_items`)
   if (Array.isArray(obj.dom_items)) {
@@ -1068,16 +1071,17 @@ const httpsRegex = /https?:\/\/\S+/gi;
  * Generates the Live Browser Session Bridge script that runs on instagram.com
  * using the user's logged-in browser cookies (`credentials: 'include'`, `csrftoken`, `ds_user_id`)
  * to query Instagram's same-origin endpoints allowed by Instagram's Content-Security-Policy:
- *  - `/api/v1/feed/reels_tray/` (friends' active Reels & Stories)
  *  - `/api/v1/friendships/{ds_user_id}/following/` (friends followed by the user)
  *  - `/api/v1/feed/user/{friend_pk}/` (friends' published/reposted Reels, likes, and comments)
  *  - `/api/v1/feed/timeline/` (home feed Reels, likes, and comments)
  *  - `https://i.instagram.com/api/v1/direct_v2/inbox/` (shared Reels in DMs)
  *  - Visible DOM elements on the current Instagram page
+ * NOTE: Strictly excludes any Stories endpoints (`reels_tray`, `reels_media`, `stories`).
  * Transmits directly via `window.opener.postMessage` (bypasses `connect-src` CSP) and DevTools `copy()` / clipboard.
  */
 export function getInstagramWebExtractorScript(): string {
-  return `(async()=>{try{console.clear();console.log('%c[SignalGram] A ler Reels, republicações, gostos, comentários e amigos da sua sessão do Instagram...','color:#4f46e5;font-weight:bold;font-size:14px');const b=document.createElement('div');b.style.cssText='position:fixed;top:16px;right:16px;z-index:2147483647;background:#1e1b4b;color:#fff;padding:14px 20px;border-radius:12px;font-family:system-ui,sans-serif;font-size:13px;font-weight:600;box-shadow:0 10px 25px rgba(0,0,0,0.35);border:1px solid #4f46e5;max-width:440px;line-height:1.45';b.textContent='SignalGram: A ler Reels, republicações, gostos, comentários e DMs dos seus amigos...';document.body.appendChild(b);const csrf=(document.cookie.match(/csrftoken=([^;]+)/)||[])[1]||'';const uid=(document.cookie.match(/ds_user_id=([^;]+)/)||[])[1]||'';const H={'X-IG-App-ID':'936619743392459','X-ASBD-ID':'129477','X-IG-WWW-Claim':'0','X-Requested-With':'XMLHttpRequest','Accept':'*/*'};if(csrf)H['X-CSRFToken']=csrf;const bundle={following_users:[],friend_feeds:[],feed_items:[],items:[],tray:[],inbox:null,dom_items:[]};const safeGet=async(u)=>{try{const r=await fetch(u,{headers:H,credentials:'include'});if(r.ok&&(r.headers.get('content-type')||'').includes('json'))return await r.json();}catch(e){}return null;};const [trayRes,tlRes,flwRes,ibxRes]=await Promise.all([safeGet('https://www.instagram.com/api/v1/feed/reels_tray/'),safeGet('https://www.instagram.com/api/v1/feed/timeline/'),uid?safeGet('https://www.instagram.com/api/v1/friendships/'+uid+'/following/?count=24'):Promise.resolve(null),safeGet('https://i.instagram.com/api/v1/direct_v2/inbox/?persistentBadging=true&folder=&limit=20&thread_message_limit=20')]);if(trayRes){if(Array.isArray(trayRes.tray)){bundle.tray=trayRes.tray;trayRes.tray.forEach(t=>{if(t&&t.user&&t.user.username)bundle.following_users.push(t.user);});}}if(tlRes){if(Array.isArray(tlRes.feed_items))bundle.feed_items.push(...tlRes.feed_items);if(Array.isArray(tlRes.items))bundle.items.push(...tlRes.items);}if(flwRes&&Array.isArray(flwRes.users)){bundle.following_users.push(...flwRes.users);}if(ibxRes&&ibxRes.inbox){bundle.inbox=ibxRes.inbox;}const uniqFriends=[];const seenPk=new Set();bundle.following_users.forEach(u=>{const pk=String(u.pk||u.id||'');if(pk&&!seenPk.has(pk)){seenPk.add(pk);uniqFriends.push(u);}});bundle.following_users=uniqFriends;if(uniqFriends.length>0){b.textContent='SignalGram: A analisar Reels, gostos e comentários de '+Math.min(6,uniqFriends.length)+' amigos...';const fFeeds=await Promise.all(uniqFriends.slice(0,6).map(async(fr)=>{const fd=await safeGet('https://www.instagram.com/api/v1/feed/user/'+fr.pk+'/?count=8');return fd&&Array.isArray(fd.items)?{friend:fr,items:fd.items}:null;}));fFeeds.forEach(f=>{if(f)bundle.friend_feeds.push(f);});}const seenText=new Set();document.querySelectorAll('a[href*="/reel/"],a[href*="/p/"],article,div[role="listitem"],div[role="row"],div[role="button"]').forEach((el,i)=>{const a=el.tagName==='A'?el:el.querySelector('a[href*="/reel/"],a[href*="/p/"]');const uEl=el.querySelector('a[href^="/"]:not([href*="/reel/"]):not([href*="/p/"]):not([href*="/direct/"]):not([href*="/explore/"])')||el.querySelector('span[dir="auto"]');const rawName=uEl&&uEl.textContent?uEl.textContent.trim():'';const txt=(el.innerText||'').replace(/\\s+/g,' ').trim();if(txt.length>6&&!seenText.has(txt.slice(0,60))){seenText.add(txt.slice(0,60));const h=rawName&&rawName.length>=2&&rawName.length<=32?rawName:'@amigo.instagram';bundle.dom_items.push({friendHandle:h.startsWith('@')?h:'@'+h.toLowerCase().replace(/[^a-z0-9._]/g,'.').replace(/\\.+/g,'.'),friendName:rawName||h,reelTitle:txt.slice(0,130),reelId:a?a.href:'ig_dom_'+i,interactionType:location.pathname.includes('/direct')?'dm_share':'like',watchCompletionPct:95,timestamp:new Date().toISOString()});}});const totalFound=bundle.friend_feeds.reduce((acc,f)=>acc+(f.items?f.items.length:0),0)+bundle.feed_items.length+bundle.items.length+bundle.tray.length+(bundle.inbox&&Array.isArray(bundle.inbox.threads)?bundle.inbox.threads.length:0)+bundle.dom_items.length;const jsonStr=JSON.stringify(bundle);let sentToOpener=false;if(window.opener){try{window.opener.postMessage({type:'SIGNALGRAM_BROWSER_RAW_SYNC',payload:bundle},'*');sentToOpener=true;}catch(e){}}let copied=false;try{if(typeof copy==='function'){copy(jsonStr);copied=true;}}catch(e){}if(!copied){try{await navigator.clipboard.writeText(jsonStr);copied=true;}catch(e){}}b.style.background='#065f46';b.style.borderColor='#10b981';b.textContent='SignalGram: '+uniqFriends.length+' amigos e '+totalFound+' sinais/Reels lidos! '+(sentToOpener?'Enviado automaticamente para a aba do SignalGram!':'Dados copiados! Volte à aba do SignalGram e faça Ctrl+V.');console.log('%c[SignalGram] Concluído! Amigos: '+uniqFriends.length+' | Sinais/Reels: '+totalFound,'color:#10b981;font-weight:bold;font-size:14px');setTimeout(()=>b.remove(),9000);}catch(e){console.error('[SignalGram Erro]',e);}})();`;
+  return `(async()=>{try{console.clear();console.log('%c[SignalGram] A ler Reels, republicações, gostos, comentários e amigos da sua sessão do Instagram...','color:#4f46e5;font-weight:bold;font-size:14px');const b=document.createElement('div');b.style.cssText='position:fixed;top:16px;right:16px;z-index:2147483647;background:#1e1b4b;color:#fff;padding:14px 20px;border-radius:12px;font-family:system-ui,sans-serif;font-size:13px;font-weight:600;box-shadow:0 10px 25px rgba(0,0,0,0.35);border:1px solid #4f46e5;max-width:440px;line-height:1.45';b.textContent='SignalGram: A ler Reels, republicações, gostos e comentários dos seus amigos...';document.body.appendChild(b);const csrf=(document.cookie.match(/csrftoken=([^;]+)/)||[])[1]||'';const uid=(document.cookie.match(/ds_user_id=([^;]+)/)||[])[1]||'';const H={'X-IG-App-ID':'936619743392459','X-ASBD-ID':'129477','X-IG-WWW-Claim':'0','X-Requested-With':'XMLHttpRequest','Accept':'*/*'};if(csrf)H['X-CSRFToken']=csrf;const bundle={following_users:[],friend_feeds:[],feed_items:[],items:[],inbox:null,dom_items:[]};const safeGet=async(u)=>{try{const r=await fetch(u,{headers:H,credentials:'include'});if(r.ok&&(r.headers.get('content-type')||'').includes('json'))return await r.json();}catch(e){}return null;};const [tlRes,flwRes,ibxRes]=await Promise.all([safeGet('https://www.instagram.com/api/v1/feed/timeline/'),uid?safeGet('https://www.instagram.com/api/v1/friendships/'+uid+'/following/?count=24'):Promise.resolve(null),safeGet('https://i.instagram.com/api/v1/direct_v2/inbox/?persistentBadging=true&folder=&limit=20&thread_message_limit=20')]);if(tlRes){if(Array.isArray(tlRes.feed_items))bundle.feed_items.push(...tlRes.feed_items);if(Array.isArray(tlRes.items))bundle.items.push(...tlRes.items);}if(flwRes&&Array.isArray(flwRes.users)){bundle.following_users.push(...flwRes.users);}if(ibxRes&&ibxRes.inbox){bundle.inbox=ibxRes.inbox;}const uniqFriends=[];const seenPk=new Set();bundle.following_users.forEach(u=>{const pk=String(u.pk||u.id||'');if(pk&&!seenPk.has(pk)){seenPk.add(pk);uniqFriends.push(u);}});bundle.following_users=uniqFriends;if(uniqFriends.length>0){b.textContent='SignalGram: A analisar Reels, republicações, gostos e comentários de '+Math.min(6,uniqFriends.length)+' amigos...';const fFeeds=await Promise.all(uniqFriends.slice(0,6).map(async(fr)=>{const fd=await safeGet('https://www.instagram.com/api/v1/feed/user/'+fr.pk+'/?count=8');return fd&&Array.isArray(fd.items)?{friend:fr,items:fd.items}:null;}));fFeeds.forEach(f=>{if(f)bundle.friend_feeds.push(f);});}const seenText=new Set();document.querySelectorAll('a[href*="/reel/"],a[href*="/p/"],article,div[role="listitem"],div[role="row"],div[role="button"]').forEach((el,i)=>{const a=el.tagName==='A'?el:el.querySelector('a[href*="/reel/"],a[href*="/p/"]');const uEl=el.querySelector('a[href^="/"]:not([href*="/reel/"]):not([href*="/p/"]):not([href*="/direct/"]):not([href*="/explore/"]):not([href*="/stories/"])')||el.querySelector('span[dir="auto"]');const rawName=uEl&&uEl.textContent?uEl.textContent.trim():'';const txt=(el.innerText||'').replace(/\\s+/g,' ').trim();if(txt.length>6&&!seenText.has(txt.slice(0,60))){seenText.add(txt.slice(0,60));const h=rawName&&rawName.length>=2&&rawName.length<=32?rawName:'@amigo.instagram';bundle.dom_items.push({friendHandle:h.startsWith('@')?h:'@'+h.toLowerCase().replace(/[^a-z0-9._]/g,'.').replace(/\\.+/g,'.'),friendName:rawName||h,reelTitle:txt.slice(0,130),reelId:a?a.href:'ig_dom_'+i,interactionType:location.pathname.includes('/direct')?'dm_share':'like',watchCompletionPct:95,timestamp:new Date().toISOString()});}});const totalFound=bundle.friend_feeds.reduce((acc,f)=>acc+(f.items?f.items.length:0),0)+bundle.feed_items.length+bundle.items.length+(bundle.inbox&&Array.isArray(bundle.inbox.threads)?bundle.inbox.threads.length:0)+bundle.dom_items.length;const jsonStr=JSON.stringify(bundle);let sentToOpener=false;if(window.opener){try{window.opener.postMessage({type:'SIGNALGRAM_BROWSER_RAW_SYNC',payload:bundle},'*');sentToOpener=true;}catch(e){}}let copied=false;try{if(typeof copy==='function'){copy(jsonStr);copied=true;}}catch(e){}if(!copied){try{await navigator.clipboard.writeText(jsonStr);copied=true;}catch(e){}}b.style.background='#065f46';b.style.borderColor='#10b981';b.textContent='SignalGram: '+uniqFriends.length+' amigos e '+totalFound+' sinais/Reels lidos! '+(sentToOpener?'Enviado automaticamente para a aba do SignalGram!':'Dados copiados! Volte à aba do SignalGram e faça Ctrl+V.');console.log('%c[SignalGram] Concluído! Amigos: '+uniqFriends.length+' | Sinais/Reels: '+totalFound,'color:#10b981;font-weight:bold;font-size:14px');setTimeout(()=>b.remove(),9000);}catch(e){console.error('[SignalGram Erro]',e);}})();`;
 }
+
 
 
