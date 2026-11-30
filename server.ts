@@ -4,13 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Request, type Response } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
-import type { FriendProfile, ReelInteraction, TargetFriendConfig } from './src/types/analytics';
+import type { FriendProfile, ReelInteraction, TargetFriendConfig } from './src/types/analytics.ts';
 import {
   convertNormalizedEventsToInteractions,
   normalizeInstagramPayload,
   type CollectorSource,
   type NormalizedInstagramEvent,
-} from './src/utils/instagramNormalizer';
+} from './src/utils/instagramNormalizer.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const SESSION_COOKIE_NAME = 'sinalreel_ig_session';
@@ -1389,6 +1389,16 @@ async function startServer() {
     if (typeof process.send === 'function') {
       process.send('ready');
     }
+  });
+
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(
+        `[SignalGram] Erro: a porta ${PORT} já está em uso por outro processo. Defina PORT=3001 (ou outra porta livre) no ficheiro .env e reinicie com PM2.`
+      );
+      process.exit(1);
+    }
+    throw err;
   });
 
   const gracefulShutdown = (signal: string) => {

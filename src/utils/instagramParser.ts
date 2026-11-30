@@ -1,5 +1,5 @@
-import type { FriendProfile, InteractionType, ReelInteraction, TopicCategory } from '../types/analytics';
-import { ALL_CATEGORIES, ALL_SIGNAL_TYPES } from './analyticsEngine';
+import type { FriendProfile, InteractionType, ReelInteraction, TopicCategory } from '../types/analytics.ts';
+import { ALL_CATEGORIES, ALL_SIGNAL_TYPES } from './analyticsEngine.ts';
 
 export type ParseResult =
   | {

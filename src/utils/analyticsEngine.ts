@@ -9,7 +9,7 @@ import type {
   ProbabilityHypothesis,
   ReelInteraction,
   TopicCategory,
-} from '../types/analytics';
+} from '../types/analytics.ts';
 
 export const ALL_CATEGORIES: TopicCategory[] = [
   'Viagens & Mudança',

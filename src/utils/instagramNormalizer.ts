@@ -1,16 +1,16 @@
-import type { FriendProfile, InteractionType, ReelInteraction } from '../types/analytics';
+import type { FriendProfile, InteractionType, ReelInteraction } from '../types/analytics.ts';
 import {
   getByPath,
   getFirstByPaths,
   INSTAGRAM_PARSER_CONFIG,
   type InstagramParserConfig,
-} from './instagramParserConfig';
+} from './instagramParserConfig.ts';
 import {
   decodeMetaMojibake,
   inferCategory,
   makeAvatarFallbackDataUrl,
   makeFriendId,
-} from './instagramParser';
+} from './instagramParser.ts';
 
 export type CollectorSource = 'extension' | 'playwright';
 export type NormalizedInteractionType = 'repost' | 'like' | 'comment';
