@@ -221,7 +221,7 @@ test('decodeMetaMojibake and export formatters work accurately', () => {
   assert.equal(inferCategory('Treino de corrida e maratona'), 'Fitness & Bem-Estar');
 
   const csv = exportInteractionsToCsv(SAMPLE_INTERACTIONS);
-  assert.ok(csv.includes('friend_handle,friend_name,reel_title'));
+  assert.ok(csv.includes('friend_handle,friend_name,shortcode,reel_title'));
   assert.ok(csv.includes('@ines.martins'));
 
   const dashboard = computeDashboardAnalytics(
@@ -500,6 +500,89 @@ test('instagramNormalizer strictly discards Stories and extracts repost, comment
   assert.ok(wRepost > wComment, 'Repost weight must exceed comment weight');
   assert.ok(wComment > wLike * 2, 'Comment weight must significantly exceed isolated like weight');
 });
+
+test('instagramNormalizer extracts full data-scrape/instagram-account-scraper account dossiers, bio signals, geolocations, mentions, and play/like/comment telemetry', async () => {
+  const { normalizeInstagramPayload, convertNormalizedEventsToInteractions } = await import(
+    './instagramNormalizer.ts'
+  );
+
+  const accountScraperDataset = [
+    {
+      id: '482910384',
+      username: 'ines.martins.arq',
+      fullName: 'Inês Martins · Arquitetura',
+      biography: 'Arquitetura sustentável & viagens de estudo Lisboa ↔ Quioto · Founder @atelier.inesmartins #arquitetura #japao',
+      externalUrl: 'https://atelier-inesmartins.pt',
+      followersCount: 15000,
+      followsCount: 600,
+      postsCount: 120,
+      isVerified: true,
+      isBusinessAccount: true,
+      businessCategoryName: 'Architectural Designer',
+      reels_tray: [{ id: 'story_blocked', product_type: 'story', expiring_at: 1999999999 }],
+      latestPosts: [
+        {
+          id: '351928374610',
+          shortCode: 'DC9xKyotoArq',
+          type: 'Video',
+          productType: 'clips',
+          caption: 'Mudança temporária para Quioto para estudar arquitetura minimalista com @kenengo_studio #japao #quioto',
+          timestamp: new Date(NOW - 3600 * 1000).toISOString(),
+          likesCount: 1500,
+          commentsCount: 75,
+          videoPlayCount: 25000,
+          videoDuration: 42,
+          locationName: 'Kyoto, Japan',
+          audioTitle: 'Ryuichi Sakamoto — Merry Christmas Mr. Lawrence',
+          ownerUsername: 'ines.martins.arq',
+          isRepost: true,
+          latestComments: [
+            {
+              id: 'c_901',
+              text: 'Vou reservar o voo para outubro! @ines.martins.arq',
+              timestamp: new Date(NOW - 1800 * 1000).toISOString(),
+              ownerUsername: 'tiago.ferreira.dev',
+              ownerFullName: 'Tiago Ferreira',
+              likesCount: 12,
+            },
+          ],
+        },
+      ],
+    },
+  ];
+
+  const norm = normalizeInstagramPayload(accountScraperDataset, {
+    source: 'account_scraper',
+  });
+
+  // Stories in reels_tray must be discarded
+  assert.ok(norm.storiesDiscardedCount >= 1);
+  // Both Inês (profile + repost) and Tiago (commenter) must be discovered
+  const inesProfile = norm.friendsDiscovered.find((f) => f.handle === '@ines.martins.arq');
+  assert.ok(inesProfile);
+  assert.ok(inesProfile.dossier);
+  assert.equal(inesProfile.dossier.followersCount, 15000);
+  assert.equal(inesProfile.dossier.isVerified, true);
+  assert.equal(inesProfile.dossier.businessCategoryName, 'Architectural Designer');
+  assert.ok(inesProfile.dossier.topLocations?.includes('Kyoto, Japan'));
+  assert.ok(inesProfile.dossier.topMentions?.includes('@kenengo_studio'));
+
+  const interactions = convertNormalizedEventsToInteractions(norm.events);
+  const dash = computeDashboardAnalytics(
+    norm.friendsDiscovered,
+    interactions,
+    { timeframeDays: 30, friendId: 'all', signalType: 'all' },
+    NOW
+  );
+
+  const inesAnalysis = dash.friendAnalyses.find((a) => a.friend.handle === '@ines.martins.arq');
+  assert.ok(inesAnalysis);
+  assert.equal(inesAnalysis.accountTelemetry.totalPlaysAnalyzed, 25000);
+  assert.equal(inesAnalysis.accountTelemetry.totalLikesAnalyzed, 1500);
+  assert.ok(inesAnalysis.accountTelemetry.detectedLocations.includes('Kyoto, Japan'));
+  assert.ok(inesAnalysis.executiveSummary?.includes('Kyoto, Japan'));
+});
+
 
 
 

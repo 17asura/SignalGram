@@ -10,12 +10,39 @@ export type TopicCategory =
 
 export type TimeframeDays = 7 | 30 | 90;
 
+/**
+ * Dossier minucioso de conta Instagram baseado na arquitetura do data-scrape/instagram-account-scraper.
+ * Agrega metadados de perfil, biografia, categoria profissional, métricas de audiência e sinais extraídos.
+ */
+export interface InstagramAccountDossier {
+  pk?: string;
+  username?: string;
+  fullName?: string;
+  biography?: string;
+  externalUrl?: string;
+  followersCount?: number;
+  followingCount?: number;
+  postsCount?: number;
+  isVerified?: boolean;
+  isPrivate?: boolean;
+  isBusinessAccount?: boolean;
+  businessCategoryName?: string;
+  profilePicUrlHd?: string;
+  engagementRatePct?: number;
+  topMentions?: string[];
+  topLocations?: string[];
+  topHashtags?: string[];
+  bioSignals?: TopicCategory[];
+  scrapedAt?: string;
+}
+
 export interface ReelInteraction {
   id: string;
   friendId: string;
   friendHandle: string;
   friendName: string;
   reelId: string;
+  shortcode?: string;
   reelTitle: string;
   creatorHandle: string;
   category: TopicCategory;
@@ -25,11 +52,22 @@ export interface ReelInteraction {
   commentText?: string;
   timestamp: string;
   durationSeconds: number;
-  mediaType?: 'reel' | 'post';
+  mediaType?: 'reel' | 'post' | 'carousel';
   audioTitle?: string;
+  audioArtist?: string;
   mediaUrl?: string;
+  displayUrl?: string;
   hashtags?: string[];
-  collectorSource?: 'extension' | 'playwright' | 'manual';
+  mentions?: string[];
+  taggedUsers?: string[];
+  locationName?: string;
+  likesCount?: number;
+  commentsCount?: number;
+  playCount?: number;
+  commentLikesCount?: number;
+  isPaidPartnership?: boolean;
+  carouselMediaCount?: number;
+  collectorSource?: 'extension' | 'playwright' | 'account_scraper' | 'manual';
 }
 
 export interface ProbabilityHypothesis {
@@ -55,6 +93,20 @@ export interface FriendProfile {
   handle: string;
   avatarUrl: string;
   relationshipLabel: string;
+  dossier?: InstagramAccountDossier;
+}
+
+export interface FriendAccountTelemetry {
+  totalPlaysAnalyzed: number;
+  totalLikesAnalyzed: number;
+  totalCommentsAnalyzed: number;
+  avgEngagementRatePct: number;
+  detectedLocations: string[];
+  detectedMentions: string[];
+  detectedHashtags: string[];
+  topCreators: string[];
+  topAudioTracks: string[];
+  bioCategories: TopicCategory[];
 }
 
 export interface FriendComputedAnalysis {
@@ -73,6 +125,7 @@ export interface FriendComputedAnalysis {
   thoughts: ProbabilityHypothesis[];
   plans: ProbabilityHypothesis[];
   emergingInterests: EmergingInterestTrend[];
+  accountTelemetry: FriendAccountTelemetry;
   executiveSummary?: string;
   lastAnalyzedAt: string;
   analysisSource: 'statistical' | 'gemini_ai';
@@ -148,7 +201,7 @@ export interface TargetFriendConfig {
 export interface CollectorIngestionStatus {
   localToken: string;
   lastSyncAt: string | null;
-  lastSource: 'extension' | 'playwright' | null;
+  lastSource: 'extension' | 'playwright' | 'account_scraper' | null;
   counts: {
     repost: number;
     like: number;
@@ -159,4 +212,3 @@ export interface CollectorIngestionStatus {
   };
   targets: TargetFriendConfig[];
 }
-

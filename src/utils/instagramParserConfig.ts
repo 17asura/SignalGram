@@ -1,11 +1,13 @@
 /**
- * Configuração centralizada de caminhos de extração e filtragem dos payloads JSON do Instagram.
+ * Configuração centralizada de caminhos de extração e filtragem dos payloads JSON do Instagram
+ * e datasets no formato data-scrape/instagram-account-scraper.
  * Centralizado num único módulo porque a Meta altera periodicamente nomes de campos,
- * estruturas de resposta (/graphql/query e /api/v1/) e doc_id.
+ * estruturas de resposta (/graphql/query, /api/v1/users/web_profile_info e /api/v1/) e doc_id.
  *
  * REGRA ESTRITA DE ÂMBITO:
- * - Recolher apenas: Republicações (Reposts), Gostos em Reels/Posts, Comentários em Reels/Posts,
- *   legendas, áudios, hashtags, criadores e metadados de vídeo/publicação.
+ * - Recolher apenas: Perfis/Dossiers de Conta, Republicações (Reposts), Gostos em Reels/Posts,
+ *   Comentários em Reels/Posts, legendas, áudios, hashtags, menções, geolocalizações, criadores
+ *   e telemetria de vídeo/publicação.
  * - IGNORAR COMPLETAMENTE: Stories do Instagram (reels_tray, reels_media, story, stories, etc.).
  */
 
@@ -22,7 +24,7 @@ export interface InstagramParserConfig {
   /** Padrões de URL válidos de onde o coletor aceita interações (/graphql/query e /api/v1/) */
   allowedEndpointPatterns: RegExp[];
 
-  /** GraphQL query names / friendly names associados a Reels, Posts, Reposts, Likes e Comentários */
+  /** GraphQL query names / friendly names associados a Reels, Posts, Reposts, Likes, Comentários e Perfis */
   graphqlOperationHints: {
     repostOperations: string[];
     reelFeedOperations: string[];
@@ -32,10 +34,30 @@ export interface InstagramParserConfig {
     storyBlockedOperations: string[];
   };
 
+  /** Caminhos onde objetos de perfil completo (web_profile_info / data-scrape/instagram-account-scraper) residem */
+  profileObjectPaths: string[];
+
+  /** Caminhos para extrair metadados minuciosos do perfil/conta (estilo instagram-account-scraper) */
+  profileFieldPaths: {
+    pk: string[];
+    username: string[];
+    fullName: string[];
+    biography: string[];
+    externalUrl: string[];
+    followersCount: string[];
+    followingCount: string[];
+    postsCount: string[];
+    isVerified: string[];
+    isPrivate: string[];
+    isBusinessAccount: string[];
+    businessCategoryName: string[];
+    profilePicUrlHd: string[];
+  };
+
   /** Caminhos de acesso (dot-notation) onde listas de publicações/Reels costumam aparecer */
   mediaCollectionPaths: string[];
 
-  /** Caminhos para extrair identificadores, tipo e URL do media */
+  /** Caminhos para extrair identificadores, tipo, métricas e metadados granulares do media */
   mediaFieldPaths: {
     id: string[];
     shortcode: string[];
@@ -44,7 +66,15 @@ export interface InstagramParserConfig {
     captionText: string[];
     takenAt: string[];
     permalink: string[];
+    displayUrl: string[];
     videoDuration: string[];
+    likesCount: string[];
+    commentsCount: string[];
+    playCount: string[];
+    locationName: string[];
+    isPaidPartnership: string[];
+    carouselMedia: string[];
+    taggedUsers: string[];
   };
 
   /** Caminhos para extrair metadados de áudio de Reels/Posts */
@@ -82,6 +112,7 @@ export interface InstagramParserConfig {
     commentId: string[];
     commentText: string[];
     commentCreatedAt: string[];
+    commentLikesCount: string[];
     commentAuthorUsername: string[];
     commentAuthorFullName: string[];
     commentAuthorAvatar: string[];
@@ -123,6 +154,8 @@ export const INSTAGRAM_PARSER_CONFIG: InstagramParserConfig = {
 
   allowedEndpointPatterns: [
     /\/graphql\/query/i,
+    /\/api\/v1\/users\/web_profile_info/i,
+    /\/api\/v1\/users\/[^/]+\/info/i,
     /\/api\/v1\/clips\//i,
     /\/api\/v1\/feed\/user\//i,
     /\/api\/v1\/feed\/timeline\/?/i,
@@ -146,6 +179,7 @@ export const INSTAGRAM_PARSER_CONFIG: InstagramParserConfig = {
       'PolarisFeedTimelineRootV2Query',
     ],
     profileFeedOperations: [
+      'PolarisProfilePageContentQuery',
       'PolarisProfilePostsTabContentQuery_connection',
       'PolarisProfileReelsTabContentQuery',
       'UserMediaQuery',
@@ -167,45 +201,191 @@ export const INSTAGRAM_PARSER_CONFIG: InstagramParserConfig = {
     ],
   },
 
+  profileObjectPaths: [
+    'data.user',
+    'graphql.user',
+    'user',
+    'profile',
+    'account',
+    'owner',
+  ],
+
+  profileFieldPaths: {
+    pk: ['id', 'pk', 'pk_id', 'user_id', 'ownerId'],
+    username: ['username', 'handle', 'ownerUsername'],
+    fullName: ['full_name', 'fullName', 'name'],
+    biography: ['biography', 'bio', 'biography_with_entities.raw_text'],
+    externalUrl: ['external_url', 'externalUrl', 'website', 'bio_links.0.url'],
+    followersCount: [
+      'edge_followed_by.count',
+      'follower_count',
+      'followersCount',
+      'followers_count',
+      'followers',
+    ],
+    followingCount: [
+      'edge_follow.count',
+      'following_count',
+      'followsCount',
+      'followingCount',
+      'follows_count',
+      'following',
+    ],
+    postsCount: [
+      'edge_owner_to_timeline_media.count',
+      'media_count',
+      'postsCount',
+      'posts_count',
+    ],
+    isVerified: ['is_verified', 'isVerified', 'verified'],
+    isPrivate: ['is_private', 'isPrivate', 'private'],
+    isBusinessAccount: [
+      'is_business_account',
+      'is_professional_account',
+      'isBusinessAccount',
+      'is_business',
+    ],
+    businessCategoryName: [
+      'category_name',
+      'business_category_name',
+      'businessCategoryName',
+      'overall_category_name',
+      'category',
+    ],
+    profilePicUrlHd: [
+      'profile_pic_url_hd',
+      'profilePicUrlHD',
+      'profilePicUrlHd',
+      'hd_profile_pic_url_info.url',
+      'profile_pic_url',
+      'profilePicUrl',
+    ],
+  },
+
   mediaCollectionPaths: [
     'items',
     'feed_items',
     'clips',
     'medias',
+    'posts',
+    'reels',
+    'latestPosts',
+    'latestIgtvVideos',
+    'latestReels',
     'reposts',
     'reposted_items',
+    'data.user.edge_owner_to_timeline_media.edges',
+    'data.user.edge_felix_video_timeline.edges',
+    'data.user.edge_saved_media.edges',
+    'data.user.reposts.edges',
+    'graphql.user.edge_owner_to_timeline_media.edges',
+    'graphql.user.edge_felix_video_timeline.edges',
+    'user.edge_owner_to_timeline_media.edges',
+    'user.edge_felix_video_timeline.edges',
     'data.xdt_api__v1__clips__home__connection_v2.edges',
     'data.xdt_api__v1__feed__user_timeline_graphql_connection.edges',
     'data.xdt_api__v1__reposts__user_reposts_graphql_connection.edges',
     'data.xdt_api__v1__clips__user__connection_v2.edges',
-    'data.user.edge_owner_to_timeline_media.edges',
-    'data.user.edge_felix_video_timeline.edges',
-    'data.user.reposts.edges',
     'data.medias.edges',
   ],
 
   mediaFieldPaths: {
     id: ['pk', 'id', 'media_id', 'node.pk', 'node.id'],
-    shortcode: ['code', 'shortcode', 'node.code', 'node.shortcode'],
-    mediaType: ['media_type', 'node.media_type', '__typename', 'node.__typename'],
-    productType: ['product_type', 'media_product_type', 'node.product_type'],
+    shortcode: ['code', 'shortcode', 'shortCode', 'node.code', 'node.shortcode'],
+    mediaType: ['media_type', 'type', 'node.media_type', '__typename', 'node.__typename'],
+    productType: ['product_type', 'media_product_type', 'productType', 'node.product_type'],
     captionText: [
       'caption.text',
       'caption',
       'edge_media_to_caption.edges.0.node.text',
+      'node.edge_media_to_caption.edges.0.node.text',
       'node.caption.text',
+      'node.caption',
       'title',
     ],
     takenAt: [
       'taken_at',
       'taken_at_timestamp',
+      'timestamp',
       'device_timestamp',
       'created_at',
       'node.taken_at',
       'node.taken_at_timestamp',
     ],
-    permalink: ['permalink', 'url', 'media_url'],
-    videoDuration: ['video_duration', 'clips_metadata.original_sound_info.duration_in_ms'],
+    permalink: ['permalink', 'url', 'media_url', 'inputUrl'],
+    displayUrl: [
+      'display_url',
+      'displayUrl',
+      'image_versions2.candidates.0.url',
+      'thumbnail_src',
+      'node.display_url',
+    ],
+    videoDuration: [
+      'video_duration',
+      'videoDuration',
+      'clips_metadata.original_sound_info.duration_in_ms',
+      'node.video_duration',
+    ],
+    likesCount: [
+      'like_count',
+      'likesCount',
+      'likes_count',
+      'edge_liked_by.count',
+      'edge_media_preview_like.count',
+      'node.edge_liked_by.count',
+      'node.edge_media_preview_like.count',
+      'node.like_count',
+    ],
+    commentsCount: [
+      'comment_count',
+      'commentsCount',
+      'comments_count',
+      'edge_media_to_comment.count',
+      'edge_media_to_parent_comment.count',
+      'node.edge_media_to_comment.count',
+      'node.comment_count',
+    ],
+    playCount: [
+      'play_count',
+      'view_count',
+      'ig_play_count',
+      'video_play_count',
+      'video_view_count',
+      'videoPlayCount',
+      'videoViewCount',
+      'playCount',
+      'viewCount',
+      'node.video_view_count',
+      'node.play_count',
+    ],
+    locationName: [
+      'location.name',
+      'locationName',
+      'location_name',
+      'node.location.name',
+    ],
+    isPaidPartnership: [
+      'is_paid_partnership',
+      'isPaidPartnership',
+      'is_Sponsored',
+      'isSponsored',
+      'node.is_paid_partnership',
+    ],
+    carouselMedia: [
+      'carousel_media',
+      'childPosts',
+      'sidecar_children',
+      'edge_sidecar_to_children.edges',
+      'node.edge_sidecar_to_children.edges',
+    ],
+    taggedUsers: [
+      'usertags.in',
+      'taggedUsers',
+      'tagged_users',
+      'edge_media_to_tagged_user.edges',
+      'node.edge_media_to_tagged_user.edges',
+      'coauthor_producers',
+    ],
   },
 
   audioFieldPaths: {
@@ -213,22 +393,42 @@ export const INSTAGRAM_PARSER_CONFIG: InstagramParserConfig = {
       'clips_metadata.music_info.music_asset_info.title',
       'clips_metadata.original_sound_info.original_audio_title',
       'music_metadata.music_info.music_asset_info.title',
+      'musicInfo.music_asset_info.title',
       'audio.title',
       'music_title',
+      'audioTitle',
     ],
     artist: [
       'clips_metadata.music_info.music_asset_info.display_artist',
       'clips_metadata.original_sound_info.ig_artist.username',
       'music_metadata.music_info.music_asset_info.display_artist',
+      'musicInfo.music_asset_info.display_artist',
       'audio.artist',
+      'audioArtist',
     ],
   },
 
   creatorFieldPaths: {
-    username: ['user.username', 'owner.username', 'node.user.username', 'node.owner.username'],
-    fullName: ['user.full_name', 'owner.full_name', 'node.user.full_name'],
-    pk: ['user.pk', 'user.id', 'owner.pk', 'owner.id'],
-    avatarUrl: ['user.profile_pic_url', 'owner.profile_pic_url'],
+    username: [
+      'user.username',
+      'owner.username',
+      'ownerUsername',
+      'node.user.username',
+      'node.owner.username',
+    ],
+    fullName: [
+      'user.full_name',
+      'owner.full_name',
+      'ownerFullName',
+      'node.user.full_name',
+      'node.owner.full_name',
+    ],
+    pk: ['user.pk', 'user.id', 'owner.pk', 'owner.id', 'ownerId'],
+    avatarUrl: [
+      'user.profile_pic_url',
+      'owner.profile_pic_url',
+      'ownerProfilePicUrl',
+    ],
   },
 
   repostFieldPaths: {
@@ -263,6 +463,7 @@ export const INSTAGRAM_PARSER_CONFIG: InstagramParserConfig = {
       'facepile_top_likers',
       'likers',
       'top_likers',
+      'latestLikers',
       'edge_liked_by.edges',
       'edge_media_preview_like.edges',
     ],
@@ -280,16 +481,27 @@ export const INSTAGRAM_PARSER_CONFIG: InstagramParserConfig = {
     commentLists: [
       'preview_comments',
       'comments',
+      'latestComments',
+      'child_comments',
+      'childComments',
       'edge_media_to_comment.edges',
       'edge_media_to_parent_comment.edges',
-      ' edge_threaded_comments.edges',
+      'edge_threaded_comments.edges',
     ],
     commentId: ['pk', 'id', 'node.id', 'node.pk'],
     commentText: ['text', 'node.text', 'content'],
-    commentCreatedAt: ['created_at', 'created_at_utc', 'node.created_at'],
+    commentCreatedAt: ['created_at', 'created_at_utc', 'timestamp', 'node.created_at'],
+    commentLikesCount: [
+      'comment_like_count',
+      'likesCount',
+      'like_count',
+      'edge_liked_by.count',
+      'node.edge_liked_by.count',
+    ],
     commentAuthorUsername: [
       'user.username',
       'owner.username',
+      'ownerUsername',
       'node.owner.username',
       'node.user.username',
       'username',
@@ -297,12 +509,14 @@ export const INSTAGRAM_PARSER_CONFIG: InstagramParserConfig = {
     commentAuthorFullName: [
       'user.full_name',
       'owner.full_name',
+      'ownerFullName',
       'node.owner.full_name',
       'node.user.full_name',
     ],
     commentAuthorAvatar: [
       'user.profile_pic_url',
       'owner.profile_pic_url',
+      'ownerProfilePicUrl',
       'node.owner.profile_pic_url',
     ],
   },

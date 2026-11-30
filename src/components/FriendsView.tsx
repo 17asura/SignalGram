@@ -1,733 +1,722 @@
-import { useState } from 'react';
+import React, { useState } from 'react';
 import {
   Check,
   Copy,
-  GitCompareArrows,
-  Plus,
-  RefreshCw,
-  Search,
-  Trash2,
+  ExternalLink,
+  Globe,
+  Layers,
+  Loader2,
+  MapPin,
+  Music,
+  Play,
+  Sparkles,
+  UserCheck,
+  Users,
 } from 'lucide-react';
 import type {
   FriendComputedAnalysis,
-  InteractionType,
   ReelInteraction,
-  TopicCategory,
-} from '../types/analytics';
+} from '../types/analytics.ts';
 import {
   ALL_CATEGORIES,
   formatFriendExecutiveBrief,
   SIGNAL_LABELS_PT,
-} from '../utils/analyticsEngine';
+} from '../utils/analyticsEngine.ts';
+import { TopicRadarChart } from './Charts.tsx';
 
 interface FriendsViewProps {
   friendAnalyses: FriendComputedAnalysis[];
-  interactions: ReelInteraction[];
   selectedFriendId: string;
-  onSelectFriendId: (id: string) => void;
-  onRunAiAnalysis: (friendId: string) => Promise<void>;
+  onSelectFriend: (friendId: string) => void;
+  allInteractions: ReelInteraction[];
+  onRunGeminiAnalysis: (friendId: string, personalNote?: string) => Promise<void>;
   analyzingFriendId: string | null;
-  analysisError: string | null;
-  personalNotes: Record<string, string>;
+  aiError: string | null;
+  personalNotesByFriendId: Record<string, string>;
   onUpdatePersonalNote: (friendId: string, note: string) => void;
-  onQuickAddSignal: (item: ReelInteraction) => void;
-  onDeleteInteraction: (interactionId: string) => void;
+  onScrapeAccountOnDemand?: (username: string) => Promise<void>;
+  scrapingUsername?: string | null;
 }
 
-export function FriendsView({
+export const FriendsView: React.FC<FriendsViewProps> = ({
   friendAnalyses,
-  interactions,
   selectedFriendId,
-  onSelectFriendId,
-  onRunAiAnalysis,
+  onSelectFriend,
+  allInteractions,
+  onRunGeminiAnalysis,
   analyzingFriendId,
-  analysisError,
-  personalNotes,
+  aiError,
+  personalNotesByFriendId,
   onUpdatePersonalNote,
-  onQuickAddSignal,
-  onDeleteInteraction,
-}: FriendsViewProps) {
-  const [searchQuery, setSearchQuery] = useState('');
-  const [compareFriendId, setCompareFriendId] = useState<string>('');
+  onScrapeAccountOnDemand,
+  scrapingUsername,
+}) => {
+  const [comparisonFriendId, setComparisonFriendId] = useState<string>('none');
   const [copiedBrief, setCopiedBrief] = useState(false);
 
-  // Quick What-If signal state
-  const [simCategory, setSimCategory] = useState<TopicCategory>('Viagens & Mudança');
-  const [simSignalType, setSimSignalType] = useState<InteractionType>('dm_share');
-  const [simTitle, setSimTitle] = useState('');
-
-  const filteredList = friendAnalyses.filter((f) => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return true;
+  if (friendAnalyses.length === 0) {
     return (
-      f.friend.name.toLowerCase().includes(q) ||
-      f.friend.handle.toLowerCase().includes(q) ||
-      f.thoughts[0]?.label.toLowerCase().includes(q)
+      <div className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-10 text-center space-y-3">
+        <Users className="w-8 h-8 text-amber-400 mx-auto" />
+        <h2 className="text-lg font-bold text-slate-100">
+          Nenhum Dossier de Conta Disponível
+        </h2>
+        <p className="text-sm text-slate-400 max-w-lg mx-auto">
+          Ligue a sua sessão do Instagram ou utilize o Scraper Minucioso de Conta na aba
+          "Fontes de Dados &amp; Recolha" para inspecionar perfis, biografias, Reels,
+          republicações e comentários.
+        </p>
+      </div>
     );
-  });
+  }
 
-  const active =
+  const currentAnalysis =
     friendAnalyses.find((f) => f.friend.id === selectedFriendId) ??
-    filteredList[0] ??
     friendAnalyses[0];
 
-  const comparedFriend =
-    compareFriendId && compareFriendId !== active?.friend.id
-      ? friendAnalyses.find((f) => f.friend.id === compareFriendId) ?? null
-      : null;
+  const comparisonAnalysis =
+    comparisonFriendId !== 'none'
+      ? friendAnalyses.find((f) => f.friend.id === comparisonFriendId)
+      : undefined;
 
-  const friendReels = active
-    ? interactions
-        .filter((i) => i.friendId === active.friend.id)
-        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
-    : [];
+  const friendInteractions = allInteractions
+    .filter((i) => i.friendId === currentAnalysis.friend.id)
+    .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
 
-  const isLoadingAi = active ? analyzingFriendId === active.friend.id : false;
+  const personalNote = personalNotesByFriendId[currentAnalysis.friend.id] ?? '';
+  const isAnalyzing = analyzingFriendId === currentAnalysis.friend.id;
+  const dossier = currentAnalysis.friend.dossier;
+  const telemetry = currentAnalysis.accountTelemetry;
+
+  // Compute shared affinity score if comparing with another friend
+  let sharedAffinityPct: number | null = null;
+  if (comparisonAnalysis) {
+    let overlapSum = 0;
+    for (const cat of ALL_CATEGORIES) {
+      const p1 =
+        currentAnalysis.topicProbabilities.find((t) => t.category === cat)
+          ?.probabilityPct ?? 0;
+      const p2 =
+        comparisonAnalysis.topicProbabilities.find((t) => t.category === cat)
+          ?.probabilityPct ?? 0;
+      overlapSum += Math.min(p1, p2);
+    }
+    sharedAffinityPct = Math.min(99, Math.round(overlapSum));
+  }
 
   const handleCopyBrief = async () => {
-    if (!active) return;
+    const text = formatFriendExecutiveBrief(currentAnalysis, personalNote);
     try {
-      const text = formatFriendExecutiveBrief(
-        active,
-        personalNotes[active.friend.id]
-      );
       await navigator.clipboard.writeText(text);
       setCopiedBrief(true);
-      setTimeout(() => setCopiedBrief(false), 2000);
+      setTimeout(() => setCopiedBrief(false), 2500);
     } catch {
       // Ignore clipboard failure
     }
   };
 
-  const handleTriggerWhatIf = () => {
-    if (!active) return;
-    const defaultTitles: Record<TopicCategory, string> = {
-      'Viagens & Mudança': 'Roteiro e voos diretos para escapadinha internacional',
-      'Carreira & Empreendedorismo': 'Estratégia para lançar produto digital independente',
-      'Fitness & Bem-Estar': 'Plano de treino híbrido e recuperação muscular',
-      'Finanças & Imobiliário': 'Simulação de compra de imóvel e crédito habitação',
-      'Gastronomia & Lifestyle': 'Novo espaço gastronómico de autor para jantar',
-      'Tecnologia & IA': 'Automação com agentes de IA no fluxo de trabalho',
-    };
-    const finalTitle = simTitle.trim() || defaultTitles[simCategory];
-
-    onQuickAddSignal({
-      id: `sim_${Date.now()}`,
-      friendId: active.friend.id,
-      friendHandle: active.friend.handle,
-      friendName: active.friend.name,
-      reelId: `reel_sim_${Date.now()}`,
-      reelTitle: finalTitle,
-      creatorHandle: '@simulador.reel',
-      category: simCategory,
-      interactionType: simSignalType,
-      watchCompletionPct: simSignalType === 'dm_share' ? 99 : 96,
-      replayCount: simSignalType === 'replay' ? 3 : 2,
-      timestamp: new Date().toISOString(),
-      durationSeconds: 32,
-    });
-    setSimTitle('');
-  };
-
-  // Compute affinity overlap if a comparison friend is active
-  const sharedTopCategories =
-    active && comparedFriend
-      ? ALL_CATEGORIES.map((cat) => {
-          const p1 =
-            active.topicProbabilities.find((t) => t.category === cat)?.probabilityPct ?? 0;
-          const p2 =
-            comparedFriend.topicProbabilities.find((t) => t.category === cat)
-              ?.probabilityPct ?? 0;
-          return { category: cat, p1, p2, minOverlap: Math.min(p1, p2) };
-        }).filter((r) => r.p1 > 0 || r.p2 > 0)
-      : [];
-
-  const totalOverlapPct = Math.min(
-    99,
-    sharedTopCategories.reduce((sum, r) => sum + r.minOverlap, 0)
-  );
+  const cleanUsername = currentAnalysis.friend.handle.replace(/^@+/, '');
+  const isScrapingThis = scrapingUsername === cleanUsername;
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start animate-view-enter">
-      {/* Left Column: Searchable Roster */}
-      <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-4 border-b border-slate-100">
-          <label htmlFor="friend-search" className="sr-only">
-            Pesquisar amigo
-          </label>
-          <div className="relative">
-            <Search
-              className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              id="friend-search"
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Pesquisar amigo ou @handle..."
-              className="w-full h-9 pl-9 pr-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600 transition-fast"
-            />
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      {/* Left Column: Account Selector Roster */}
+      <aside className="lg:col-span-3 space-y-3">
+        <div className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-3.5">
+          <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-amber-400 mb-2">
+            CONTAS MONITORIZADAS ({friendAnalyses.length})
           </div>
-        </div>
-
-        <div className="divide-y divide-slate-100 max-h-[700px] overflow-y-auto">
-          {friendAnalyses.length === 0 ? (
-            <p className="p-6 text-sm text-slate-500 text-center">
-              Nenhum amigo sincronizado ainda. Ligue a sua sessão do Instagram no browser.
-            </p>
-          ) : filteredList.length === 0 ? (
-            <p className="p-6 text-sm text-slate-500 text-center">
-              Nenhum perfil encontrado para "{searchQuery}".
-            </p>
-          ) : (
-            filteredList.map((entry) => {
-              const isSelected = active?.friend.id === entry.friend.id;
-              const topThought = entry.thoughts[0];
+          <div className="space-y-1.5 max-h-[640px] overflow-y-auto pr-1">
+            {friendAnalyses.map((item) => {
+              const active = item.friend.id === currentAnalysis.friend.id;
+              const d = item.friend.dossier;
               return (
                 <button
-                  key={entry.friend.id}
+                  key={item.friend.id}
                   type="button"
-                  onClick={() => onSelectFriendId(entry.friend.id)}
-                  className={`w-full text-left p-4 flex items-center justify-between gap-3 transition-fast ${
-                    isSelected ? 'bg-indigo-50/70' : 'hover:bg-slate-50'
+                  onClick={() => onSelectFriend(item.friend.id)}
+                  className={`w-full text-left p-2.5 rounded-lg border transition-all cursor-pointer flex items-center justify-between gap-2.5 ${
+                    active
+                      ? 'bg-[#161D2E] border-amber-500/50 text-slate-50'
+                      : 'bg-[#111622]/70 border-white/[0.05] text-slate-300 hover:bg-[#131926]'
                   }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <img
-                      src={entry.friend.avatarUrl}
-                      alt={entry.friend.name}
-                      referrerPolicy="no-referrer"
-                      className="w-10 h-10 rounded-full object-cover bg-slate-100 shrink-0"
+                      src={item.friend.avatarUrl}
+                      alt={item.friend.name}
+                      className="w-9 h-9 rounded-full object-cover border border-white/[0.12] shrink-0"
                     />
                     <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-900 truncate">
-                        {entry.friend.name}
-                      </p>
-                      <p className="text-xs text-slate-500 truncate">
-                        {entry.friend.handle}
-                        <span aria-hidden="true" className="mx-1">
-                          ·
+                      <div className="flex items-center gap-1">
+                        <span className="text-xs font-bold truncate">
+                          {item.friend.name}
                         </span>
-                        {entry.totalInteractions} sinais
-                      </p>
+                        {d?.isVerified && (
+                          <span className="text-[10px] text-amber-400">✓</span>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono-tabular text-slate-400 truncate">
+                        {item.friend.handle}
+                      </div>
                     </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <span className="font-mono tabular-nums text-sm font-semibold text-indigo-600">
-                      {topThought ? `${topThought.probabilityPct}%` : '—'}
-                    </span>
-                    <p className="text-[11px] text-slate-400">
-                      {entry.analysisSource === 'gemini_ai' ? 'IA profunda' : 'Estatístico'}
-                    </p>
+                  <div className="text-right shrink-0 font-mono-tabular">
+                    <div className="text-xs font-bold text-amber-400">
+                      {item.thoughts[0]?.probabilityPct ?? 0}%
+                    </div>
+                    <div className="text-[10px] text-slate-500">
+                      {item.totalInteractions} sin.
+                    </div>
                   </div>
                 </button>
               );
-            })
-          )}
-        </div>
-      </div>
-
-      {/* Right Column: Detailed Dossier */}
-      <div className="lg:col-span-8 flex flex-col gap-6">
-        {!active ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
-            Selecione um amigo para visualizar a análise comportamental.
+            })}
           </div>
-        ) : (
-          <>
-            {/* Profile Header & Actions */}
-            <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col gap-5">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-4">
-                  <img
-                    src={active.friend.avatarUrl}
-                    alt={active.friend.name}
-                    referrerPolicy="no-referrer"
-                    className="w-14 h-14 rounded-full object-cover bg-slate-100 shrink-0"
-                  />
-                  <div>
-                    <h2 className="text-xl font-semibold text-slate-900">
-                      {active.friend.name}
-                    </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      {active.friend.handle}
-                      <span aria-hidden="true" className="mx-1.5">
-                        ·
-                      </span>
-                      {active.friend.relationshipLabel}
-                      <span aria-hidden="true" className="mx-1.5">
-                        ·
-                      </span>
-                      {active.analysisSource === 'gemini_ai'
-                        ? 'Análise aprofundada por IA'
-                        : 'Modelo probabilístico estatístico'}
-                    </p>
-                  </div>
-                </div>
+        </div>
+      </aside>
 
+      {/* Right Column: Meticulous Account Intelligence Dossier */}
+      <div className="lg:col-span-9 space-y-6">
+        {/* Account Scraper Header Card */}
+        <section className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-6 space-y-5">
+          <div className="flex flex-col xl:flex-row xl:items-start xl:justify-between gap-4">
+            <div className="flex items-start gap-4">
+              <img
+                src={currentAnalysis.friend.avatarUrl}
+                alt={currentAnalysis.friend.name}
+                className="w-16 h-16 rounded-full object-cover border-2 border-amber-500/50 shrink-0"
+              />
+              <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleCopyBrief}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 transition-fast whitespace-nowrap shrink-0"
-                  >
-                    {copiedBrief ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-teal-600" />
-                        Resumo Copiado
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        Copiar Dossier
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isLoadingAi || active.totalInteractions === 0}
-                    onClick={() => onRunAiAnalysis(active.friend.id)}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-fast whitespace-nowrap shrink-0"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${isLoadingAi ? 'animate-spin' : ''}`}
-                      aria-hidden="true"
-                    />
-                    {isLoadingAi ? 'A analisar com IA...' : 'Gerar Análise Profunda (IA)'}
-                  </button>
+                  <h2 className="text-xl font-bold text-slate-50 tracking-tight">
+                    {currentAnalysis.friend.name}
+                  </h2>
+                  <span className="text-sm font-mono-tabular text-amber-400">
+                    {currentAnalysis.friend.handle}
+                  </span>
+                  {dossier?.isVerified && (
+                    <span className="text-xs font-mono-tabular text-amber-300">
+                      · Verificado ✓
+                    </span>
+                  )}
+                  {dossier?.isBusinessAccount && (
+                    <span className="text-xs font-mono-tabular text-indigo-300">
+                      · Conta Profissional
+                    </span>
+                  )}
                 </div>
-              </div>
 
-              {analysisError && (
-                <div
-                  role="alert"
-                  className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800"
-                >
-                  {analysisError}
+                <div className="text-xs font-mono-tabular text-slate-400">
+                  {currentAnalysis.friend.relationshipLabel}
+                  {dossier?.pk ? ` · ID: ${dossier.pk}` : ''}
+                  {currentAnalysis.analysisSource === 'gemini_ai'
+                    ? ' · Motor: Gemini 2.5 Pro + Estatístico'
+                    : ' · Motor: Bayesiano & Account-Scraper'}
                 </div>
-              )}
 
-              {active.executiveSummary && (
-                <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-700 leading-relaxed">
-                  {active.executiveSummary}
-                </div>
-              )}
-
-              {/* Compact Metric Row */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 border-t border-slate-100">
-                <div>
-                  <p className="text-[11px] text-slate-500">Interações analisadas</p>
-                  <p className="text-lg font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
-                    {active.totalInteractions}
+                {dossier?.biography && (
+                  <p className="text-sm text-slate-200 pt-1 max-w-2xl leading-relaxed">
+                    {dossier.biography}
                   </p>
-                </div>
-                <div>
-                  <p className="text-[11px] text-slate-500">Retenção média em Reels</p>
-                  <p className="text-lg font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
-                    {active.avgWatchCompletionPct}%
-                  </p>
-                </div>
-                <div>
-                  <p className="text-[11px] text-slate-500">Sinal dominante</p>
-                  <p className="text-sm font-semibold text-slate-900 mt-1">
-                    {SIGNAL_LABELS_PT[active.topSignalType]}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-[11px] text-slate-500">Ritmo semanal</p>
-                  <p
-                    className={`text-lg font-mono tabular-nums font-semibold mt-0.5 ${
-                      active.engagementVelocityDeltaPct >= 0 ? 'text-teal-700' : 'text-rose-600'
-                    }`}
-                  >
-                    {active.engagementVelocityDeltaPct >= 0
-                      ? `+${active.engagementVelocityDeltaPct}%`
-                      : `${active.engagementVelocityDeltaPct}%`}
-                  </p>
-                </div>
-              </div>
+                )}
 
-              {/* QoL: Personal Context Note & Profile Comparison Selector */}
-              <div className="pt-4 border-t border-slate-100 grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-                <div className="md:col-span-7 flex flex-col gap-1">
-                  <label
-                    htmlFor="personal-friend-note"
-                    className="text-[11px] font-medium text-slate-500"
-                  >
-                    Nota pessoal / Contexto sobre {active.friend.name} (guardado automaticamente)
-                  </label>
-                  <input
-                    id="personal-friend-note"
-                    type="text"
-                    value={personalNotes[active.friend.id] ?? ''}
-                    onChange={(e) =>
-                      onUpdatePersonalNote(active.friend.id, e.target.value)
-                    }
-                    placeholder="Ex.: Perguntar pelo plano de viagem ou projeto no próximo café..."
-                    className="h-9 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600 transition-fast"
-                  />
-                </div>
-
-                <div className="md:col-span-5 flex flex-col gap-1">
-                  <label
-                    htmlFor="compare-friend-select"
-                    className="text-[11px] font-medium text-slate-500 inline-flex items-center gap-1"
-                  >
-                    <GitCompareArrows className="w-3 h-3" aria-hidden="true" />
-                    Comparar afinidade com outro amigo
-                  </label>
-                  <select
-                    id="compare-friend-select"
-                    value={compareFriendId}
-                    onChange={(e) => setCompareFriendId(e.target.value)}
-                    className="h-9 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600 transition-fast"
-                  >
-                    <option value="">Sem comparação ativa</option>
-                    {friendAnalyses
-                      .filter((f) => f.friend.id !== active.friend.id)
-                      .map((f) => (
-                        <option key={f.friend.id} value={f.friend.id}>
-                          Comparar com {f.friend.name} ({f.friend.handle})
-                        </option>
-                      ))}
-                  </select>
-                </div>
+                {dossier?.externalUrl && (
+                  <div className="pt-1 flex items-center gap-1.5 text-xs text-amber-400 font-mono-tabular">
+                    <Globe className="w-3.5 h-3.5" />
+                    <a
+                      href={dossier.externalUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="hover:underline truncate max-w-md"
+                    >
+                      {dossier.externalUrl}
+                    </a>
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* Side-by-Side Comparison Panel (when active) */}
-            {comparedFriend && (
-              <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col gap-4 animate-view-enter">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {onScrapeAccountOnDemand && (
+                <button
+                  type="button"
+                  disabled={Boolean(isScrapingThis)}
+                  onClick={() => onScrapeAccountOnDemand(cleanUsername)}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-white/[0.04] hover:bg-white/[0.08] text-slate-200 border border-white/[0.1] transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  {isScrapingThis ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                  ) : (
+                    <UserCheck className="w-3.5 h-3.5 text-amber-400" />
+                  )}
+                  Extrair Dossier Live
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleCopyBrief}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-white/[0.04] hover:bg-white/[0.08] text-slate-200 border border-white/[0.1] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {copiedBrief ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 text-slate-400" />
+                )}
+                {copiedBrief ? 'Dossier Copiado' : 'Copiar Dossier'}
+              </button>
+
+              <button
+                type="button"
+                disabled={isAnalyzing || friendInteractions.length === 0}
+                onClick={() =>
+                  onRunGeminiAnalysis(currentAnalysis.friend.id, personalNote)
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                {isAnalyzing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                {isAnalyzing ? 'A Processar IA...' : 'Análise Profunda IA'}
+              </button>
+            </div>
+          </div>
+
+          {/* Account-Scraper Granular Metrics Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3 pt-4 border-t border-white/[0.07]">
+            <div className="bg-[#111622] border border-white/[0.05] rounded-lg p-3">
+              <div className="text-[10px] font-mono-tabular uppercase text-slate-400">
+                Seguidores
+              </div>
+              <div className="text-base font-bold font-mono-tabular text-slate-100 mt-0.5">
+                {dossier?.followersCount !== undefined
+                  ? dossier.followersCount.toLocaleString('pt-PT')
+                  : '—'}
+              </div>
+              <div className="text-[10px] font-mono-tabular text-slate-500">
+                A seguir:{' '}
+                {dossier?.followingCount !== undefined
+                  ? dossier.followingCount.toLocaleString('pt-PT')
+                  : '—'}
+              </div>
+            </div>
+
+            <div className="bg-[#111622] border border-white/[0.05] rounded-lg p-3">
+              <div className="text-[10px] font-mono-tabular uppercase text-slate-400">
+                Publicações / Tx. Eng.
+              </div>
+              <div className="text-base font-bold font-mono-tabular text-amber-400 mt-0.5">
+                {telemetry.avgEngagementRatePct > 0
+                  ? `${telemetry.avgEngagementRatePct}%`
+                  : dossier?.postsCount !== undefined
+                    ? `${dossier.postsCount} posts`
+                    : `${currentAnalysis.totalInteractions} sinais`}
+              </div>
+              <div className="text-[10px] font-mono-tabular text-slate-500">
+                Total posts: {dossier?.postsCount ?? currentAnalysis.totalInteractions}
+              </div>
+            </div>
+
+            <div className="bg-[#111622] border border-white/[0.05] rounded-lg p-3">
+              <div className="text-[10px] font-mono-tabular uppercase text-slate-400">
+                Plays / Views Reels
+              </div>
+              <div className="text-base font-bold font-mono-tabular text-slate-100 mt-0.5">
+                {telemetry.totalPlaysAnalyzed > 0
+                  ? telemetry.totalPlaysAnalyzed.toLocaleString('pt-PT')
+                  : `${currentAnalysis.avgWatchCompletionPct}% ret.`}
+              </div>
+              <div className="text-[10px] font-mono-tabular text-slate-500">
+                Retenção média: {currentAnalysis.avgWatchCompletionPct}%
+              </div>
+            </div>
+
+            <div className="bg-[#111622] border border-white/[0.05] rounded-lg p-3">
+              <div className="text-[10px] font-mono-tabular uppercase text-slate-400">
+                Likes / Coment. Media
+              </div>
+              <div className="text-base font-bold font-mono-tabular text-indigo-300 mt-0.5">
+                {telemetry.totalLikesAnalyzed > 0 || telemetry.totalCommentsAnalyzed > 0
+                  ? `${telemetry.totalLikesAnalyzed.toLocaleString('pt-PT')} / ${telemetry.totalCommentsAnalyzed.toLocaleString('pt-PT')}`
+                  : `${currentAnalysis.signalBreakdown.repost}R · ${currentAnalysis.signalBreakdown.comment}C · ${currentAnalysis.signalBreakdown.like}L`}
+              </div>
+              <div className="text-[10px] font-mono-tabular text-slate-500">
+                Volume nos Reels/Posts
+              </div>
+            </div>
+
+            <div className="bg-[#111622] border border-white/[0.05] rounded-lg p-3">
+              <div className="text-[10px] font-mono-tabular uppercase text-slate-400">
+                Sinal Dominante
+              </div>
+              <div className="text-base font-bold text-emerald-400 mt-0.5">
+                {SIGNAL_LABELS_PT[currentAnalysis.topSignalType]}
+              </div>
+              <div className="text-[10px] font-mono-tabular text-slate-500">
+                Score: {currentAnalysis.weightedIntentScore} pts
+              </div>
+            </div>
+
+            <div className="bg-[#111622] border border-white/[0.05] rounded-lg p-3">
+              <div className="text-[10px] font-mono-tabular uppercase text-slate-400">
+                Velocidade (7d vs 30d)
+              </div>
+              <div
+                className={`text-base font-bold font-mono-tabular mt-0.5 ${
+                  currentAnalysis.engagementVelocityDeltaPct >= 0
+                    ? 'text-emerald-400'
+                    : 'text-rose-400'
+                }`}
+              >
+                {currentAnalysis.engagementVelocityDeltaPct >= 0 ? '+' : ''}
+                {currentAnalysis.engagementVelocityDeltaPct}%
+              </div>
+              <div className="text-[10px] font-mono-tabular text-slate-500">
+                Ritmo de atividade
+              </div>
+            </div>
+          </div>
+
+          {/* Extracted Telemetry Metadata Strip (Geolocations, Mentions, Audio Tracks, Hashtags — Zero Static Pills) */}
+          {(telemetry.detectedLocations.length > 0 ||
+            telemetry.detectedMentions.length > 0 ||
+            telemetry.topAudioTracks.length > 0 ||
+            telemetry.detectedHashtags.length > 0) && (
+            <div className="pt-3 border-t border-white/[0.07] grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              {telemetry.detectedLocations.length > 0 && (
+                <div className="flex items-start gap-2 text-slate-300">
+                  <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                   <div>
-                    <h3 className="text-base font-semibold text-slate-900">
-                      Comparação de Afinidade: {active.friend.name} vs. {comparedFriend.friend.name}
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Sobreposição temática estimada para planos conjuntos (viagens, projetos ou
-                      eventos)
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-xs text-slate-500">Índice de Sintonia</span>
-                    <p className="text-lg font-mono tabular-nums font-semibold text-indigo-600">
-                      {totalOverlapPct}%
-                    </p>
+                    <span className="text-slate-500 font-mono-tabular uppercase text-[10px]">
+                      Geolocalizações:{' '}
+                    </span>
+                    <span className="font-medium text-slate-200">
+                      {telemetry.detectedLocations.join(' · ')}
+                    </span>
                   </div>
                 </div>
+              )}
 
-                <div className="flex flex-col gap-3">
-                  {sharedTopCategories.map((row) => (
-                    <div key={row.category} className="flex flex-col gap-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-mono tabular-nums text-indigo-600 font-semibold">
-                          {active.friend.name.split(' ')[0]}: {row.p1}%
-                        </span>
-                        <span className="font-medium text-slate-700">{row.category}</span>
-                        <span className="font-mono tabular-nums text-teal-700 font-semibold">
-                          {comparedFriend.friend.name.split(' ')[0]}: {row.p2}%
-                        </span>
+              {telemetry.detectedMentions.length > 0 && (
+                <div className="flex items-start gap-2 text-slate-300">
+                  <Users className="w-3.5 h-3.5 text-indigo-400 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="text-slate-500 font-mono-tabular uppercase text-[10px]">
+                      Rede de Menções / Tags:{' '}
+                    </span>
+                    <span className="font-mono-tabular text-indigo-300">
+                      {telemetry.detectedMentions.join(' · ')}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {telemetry.topAudioTracks.length > 0 && (
+                <div className="flex items-start gap-2 text-slate-300">
+                  <Music className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="text-slate-500 font-mono-tabular uppercase text-[10px]">
+                      Áudios Recorrentes:{' '}
+                    </span>
+                    <span className="text-slate-200">
+                      {telemetry.topAudioTracks.join(' · ')}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {telemetry.detectedHashtags.length > 0 && (
+                <div className="flex items-start gap-2 text-slate-300">
+                  <Layers className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="text-slate-500 font-mono-tabular uppercase text-[10px]">
+                      Hashtags Extraídas:{' '}
+                    </span>
+                    <span className="font-mono-tabular text-slate-300">
+                      {telemetry.detectedHashtags.slice(0, 8).join(' · ')}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Executive Summary & Personal Context Note */}
+          {currentAnalysis.executiveSummary && (
+            <div className="p-4 rounded-lg bg-[#111622] border border-amber-500/25 space-y-1.5">
+              <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-amber-400">
+                SÍNTESE EXECUTIVA &amp; DEDUÇÃO COMPORTAMENTAL
+              </div>
+              <p className="text-sm text-slate-200 leading-relaxed">
+                {currentAnalysis.executiveSummary}
+              </p>
+            </div>
+          )}
+
+          {aiError && (
+            <div className="p-3 rounded-lg bg-rose-950/50 border border-rose-500/40 text-xs text-rose-200">
+              {aiError}
+            </div>
+          )}
+
+          <div className="pt-2">
+            <label className="block text-[11px] font-mono-tabular uppercase tracking-wider text-slate-400 mb-1.5">
+              Contexto Conhecido sobre {currentAnalysis.friend.name} (Alimenta o Motor de Suposições IA)
+            </label>
+            <input
+              type="text"
+              value={personalNote}
+              onChange={(e) =>
+                onUpdatePersonalNote(currentAnalysis.friend.id, e.target.value)
+              }
+              placeholder="Ex.: Comentou recentemente que quer mudar de apartamento ou viajar no outono..."
+              className="w-full bg-[#090B10] border border-white/[0.1] rounded-lg px-3.5 py-2 text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-amber-500/60"
+            />
+          </div>
+        </section>
+
+        {/* Thoughts, Plans & Radar Comparison */}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+          <div className="xl:col-span-7 space-y-6">
+            {/* Thoughts */}
+            <section className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-5 space-y-3.5">
+              <div className="border-b border-white/[0.07] pb-2.5">
+                <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-amber-400">
+                  HIPÓTESES COGNITIVAS
+                </div>
+                <h3 className="text-sm font-bold text-slate-100">
+                  Pensamentos Mais Prováveis de {currentAnalysis.friend.name}
+                </h3>
+              </div>
+
+              {currentAnalysis.thoughts.map((t) => (
+                <div
+                  key={t.id}
+                  className="p-3 rounded-lg bg-[#111622] border border-white/[0.06] space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-[10px] font-mono-tabular text-amber-400">
+                        {t.category} · Confiança {t.confidencePct}%
                       </div>
-                      <div className="grid grid-cols-2 gap-1.5 h-2">
-                        <div className="bg-slate-100 rounded-l-full overflow-hidden flex justify-end">
-                          <div
-                            className="h-full bg-indigo-600 rounded-l-full"
-                            style={{ width: `${row.p1}%` }}
-                          />
-                        </div>
-                        <div className="bg-slate-100 rounded-r-full overflow-hidden">
-                          <div
-                            className="h-full bg-teal-600 rounded-r-full"
-                            style={{ width: `${row.p2}%` }}
-                          />
-                        </div>
+                      <div className="text-xs font-semibold text-slate-100">
+                        {t.label}
                       </div>
                     </div>
-                  ))}
+                    <span className="text-base font-bold font-mono-tabular text-amber-400">
+                      {t.probabilityPct}%
+                    </span>
+                  </div>
+                  <div className="w-full h-1 bg-white/[0.06] rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-amber-400"
+                      style={{ width: `${t.probabilityPct}%` }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-400">{t.rationale}</p>
                 </div>
-              </div>
-            )}
+              ))}
+            </section>
 
-            {/* Loading Skeleton or Probabilistic Hypotheses */}
-            {isLoadingAi ? (
-              <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col gap-4">
-                <div className="h-5 w-48 bg-slate-100 rounded animate-pulse" />
-                <div className="h-14 w-full bg-slate-100 rounded animate-pulse" />
-                <div className="h-14 w-full bg-slate-100 rounded animate-pulse" />
-                <div className="h-14 w-full bg-slate-100 rounded animate-pulse" />
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                {/* Thoughts */}
-                <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col gap-4">
-                  <div>
-                    <h3 className="text-base font-semibold text-slate-900">
-                      O que provavelmente está a pensar
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Estimativa cognitiva atual em percentagem
-                    </p>
-                  </div>
-                  <div className="flex flex-col divide-y divide-slate-100">
-                    {active.thoughts.length === 0 ? (
-                      <p className="text-sm text-slate-500 py-4">Sem dados no período.</p>
-                    ) : (
-                      active.thoughts.map((t) => (
-                        <div key={t.id} className="py-3 first:pt-0 last:pb-0 flex flex-col gap-1.5">
-                          <div className="flex items-start justify-between gap-3">
-                            <p className="text-sm font-medium text-slate-900">{t.label}</p>
-                            <span className="font-mono tabular-nums text-sm font-semibold text-indigo-600 shrink-0">
-                              {t.probabilityPct}%
-                            </span>
-                          </div>
-                          <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                            <div
-                              className="h-full bg-indigo-600 rounded-full origin-left transition-transform duration-200"
-                              style={{ transform: `scaleX(${t.probabilityPct / 100})` }}
-                            />
-                          </div>
-                          <p className="text-xs text-slate-500">{t.rationale}</p>
-                        </div>
-                      ))
-                    )}
-                  </div>
+            {/* Plans */}
+            <section className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-5 space-y-3.5">
+              <div className="border-b border-white/[0.07] pb-2.5">
+                <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-indigo-400">
+                  INTENÇÃO DE AÇÃO (30–90 DIAS)
                 </div>
-
-                {/* Plans */}
-                <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col gap-4">
-                  <div>
-                    <h3 className="text-base font-semibold text-slate-900">
-                      Planos prováveis (30–90 dias)
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Ponderado por partilhas DM e Reels guardados
-                    </p>
-                  </div>
-                  <div className="flex flex-col divide-y divide-slate-100">
-                    {active.plans.length === 0 ? (
-                      <p className="text-sm text-slate-500 py-4">Sem dados no período.</p>
-                    ) : (
-                      active.plans.map((p) => (
-                        <div key={p.id} className="py-3 first:pt-0 last:pb-0 flex flex-col gap-1.5">
-                          <div className="flex items-start justify-between gap-3">
-                            <p className="text-sm font-medium text-slate-900">{p.label}</p>
-                            <span className="font-mono tabular-nums text-sm font-semibold text-teal-700 shrink-0">
-                              {p.probabilityPct}%
-                            </span>
-                          </div>
-                          <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                            <div
-                              className="h-full bg-teal-600 rounded-full origin-left transition-transform duration-200"
-                              style={{ transform: `scaleX(${p.probabilityPct / 100})` }}
-                            />
-                          </div>
-                          <p className="text-xs text-slate-500">{p.rationale}</p>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Quick What-If Signal Simulator inside Dossier */}
-            <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-3">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900">
-                  Simulador Rápido de Sinal para {active.friend.name}
+                <h3 className="text-sm font-bold text-slate-100">
+                  Planos &amp; Próximos Passos Prováveis
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Registe uma partilha de Reel por DM ou guardado que acabou de receber deste amigo
-                  para ver o impacto imediato nas probabilidades
-                </p>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
-                <div className="sm:col-span-4">
-                  <label htmlFor="sim-title" className="sr-only">
-                    Título do Reel
-                  </label>
-                  <input
-                    id="sim-title"
-                    type="text"
-                    value={simTitle}
-                    onChange={(e) => setSimTitle(e.target.value)}
-                    placeholder="Título ou nota do Reel (opcional)..."
-                    className="w-full h-9 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                  />
+
+              {currentAnalysis.plans.map((p) => (
+                <div
+                  key={p.id}
+                  className="p-3 rounded-lg bg-[#111622] border border-white/[0.06] space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-[10px] font-mono-tabular text-indigo-300">
+                        {p.category} · Confiança {p.confidencePct}%
+                      </div>
+                      <div className="text-xs font-semibold text-slate-100">
+                        {p.label}
+                      </div>
+                    </div>
+                    <span className="text-base font-bold font-mono-tabular text-indigo-400">
+                      {p.probabilityPct}%
+                    </span>
+                  </div>
+                  <div className="w-full h-1 bg-white/[0.06] rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-indigo-400"
+                      style={{ width: `${p.probabilityPct}%` }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-400">{p.rationale}</p>
                 </div>
-                <div className="sm:col-span-4">
-                  <label htmlFor="sim-category" className="sr-only">
-                    Categoria do sinal
-                  </label>
-                  <select
-                    id="sim-category"
-                    value={simCategory}
-                    onChange={(e) => setSimCategory(e.target.value as TopicCategory)}
-                    className="w-full h-9 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                  >
-                    {ALL_CATEGORIES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
+              ))}
+            </section>
+          </div>
+
+          {/* Radar & Side-by-Side Affinity Comparator */}
+          <div className="xl:col-span-5 space-y-6">
+            <section className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-5 space-y-4">
+              <div className="flex items-center justify-between border-b border-white/[0.07] pb-2.5">
+                <div>
+                  <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-slate-400">
+                    COMPARADOR DE AFINIDADE
+                  </div>
+                  <h3 className="text-sm font-bold text-slate-100">
+                    Sobreposição Vetorial
+                  </h3>
+                </div>
+
+                {sharedAffinityPct !== null && (
+                  <span className="text-xs font-mono-tabular font-bold text-amber-400">
+                    {sharedAffinityPct}% afinidade
+                  </span>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-mono-tabular uppercase text-slate-400 mb-1">
+                  Comparar perfil com:
+                </label>
+                <select
+                  value={comparisonFriendId}
+                  onChange={(e) => setComparisonFriendId(e.target.value)}
+                  className="w-full bg-[#090B10] border border-white/[0.1] rounded-lg px-3 py-1.5 text-xs text-slate-200"
+                >
+                  <option value="none">Sem comparação (Apenas {currentAnalysis.friend.name})</option>
+                  {friendAnalyses
+                    .filter((f) => f.friend.id !== currentAnalysis.friend.id)
+                    .map((f) => (
+                      <option key={f.friend.id} value={f.friend.id}>
+                        {f.friend.name} ({f.friend.handle})
                       </option>
                     ))}
-                  </select>
-                </div>
-                <div className="sm:col-span-2">
-                  <label htmlFor="sim-signal-type" className="sr-only">
-                    Tipo de interação
-                  </label>
-                  <select
-                    id="sim-signal-type"
-                    value={simSignalType}
-                    onChange={(e) => setSimSignalType(e.target.value as InteractionType)}
-                    className="w-full h-9 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                  >
-                    <option value="repost">Repost</option>
-                    <option value="dm_share">Partilha DM</option>
-                    <option value="save">Guardado</option>
-                    <option value="replay">Replay</option>
-                    <option value="comment">Comentário</option>
-                  </select>
-                </div>
-                <div className="sm:col-span-2">
-                  <button
-                    type="button"
-                    onClick={handleTriggerWhatIf}
-                    className="w-full h-9 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 transition-fast whitespace-nowrap"
-                  >
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    Simular
-                  </button>
-                </div>
+                </select>
               </div>
+
+              <TopicRadarChart
+                primaryLabel={currentAnalysis.friend.name}
+                primaryScores={currentAnalysis.topicProbabilities}
+                comparisonLabel={comparisonAnalysis?.friend.name}
+                comparisonScores={comparisonAnalysis?.topicProbabilities}
+                allCategories={ALL_CATEGORIES}
+              />
+            </section>
+          </div>
+        </div>
+
+        {/* Granular Scraped Posts, Reels & Interactions Table */}
+        <section className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-white/[0.07] pb-3">
+            <div>
+              <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-amber-400">
+                EVIDÊNCIAS GRANULARES (REELS, POSTS, REPUBLICAÇÕES, COMENTÁRIOS E GOSTOS)
+              </div>
+              <h3 className="text-sm font-bold text-slate-100">
+                Registo Minucioso de Conteúdos de {currentAnalysis.friend.name} (
+                {friendInteractions.length})
+              </h3>
             </div>
+          </div>
 
-            {/* Emerging Interests + Signal Breakdown */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col gap-4">
-                <h3 className="text-base font-semibold text-slate-900">
-                  Interesses Emergentes
-                </h3>
-                <div className="flex flex-col divide-y divide-slate-100">
-                  {active.emergingInterests.slice(0, 4).map((item) => (
-                    <div
-                      key={item.topic}
-                      className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3 text-sm"
-                    >
-                      <span className="text-slate-700 font-medium">{item.topic}</span>
-                      <div className="flex items-center gap-3 font-mono tabular-nums">
-                        <span className="font-semibold text-slate-900">
-                          {item.currentProbabilityPct}%
-                        </span>
-                        <span
-                          className={`text-xs ${
-                            item.growthDeltaPct >= 0 ? 'text-teal-700' : 'text-rose-600'
-                          }`}
-                        >
-                          {item.growthDeltaPct >= 0
-                            ? `+${item.growthDeltaPct}%`
-                            : `${item.growthDeltaPct}%`}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col gap-4">
-                <h3 className="text-base font-semibold text-slate-900">
-                  Distribuição de Interações
-                </h3>
-                <div className="flex flex-col gap-2.5">
-                  {(
-                    ['repost', 'dm_share', 'save', 'replay', 'comment', 'like'] as const
-                  ).map((sig) => {
-                    const count = active.signalBreakdown[sig] ?? 0;
-                    const pct =
-                      active.totalInteractions > 0
-                        ? Math.round((count / active.totalInteractions) * 100)
-                        : 0;
-                    return (
-                      <div key={sig} className="flex items-center gap-3 text-xs">
-                        <span className="w-24 text-slate-600 shrink-0">
-                          {SIGNAL_LABELS_PT[sig]}
-                        </span>
-                        <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
-                          <div
-                            className="h-full bg-slate-700 rounded-full origin-left transition-transform duration-200"
-                            style={{ transform: `scaleX(${pct / 100})` }}
-                          />
-                        </div>
-                        <span className="w-16 text-right font-mono tabular-nums text-slate-700">
-                          {count} ({pct}%)
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            {/* Supporting Reels Log */}
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
-                <h3 className="text-base font-semibold text-slate-900">
-                  Reels Recentes que Sustentam a Análise ({friendReels.length})
-                </h3>
-              </div>
-              <div className="divide-y divide-slate-100">
-                {friendReels.slice(0, 8).map((r) => (
-                  <div
-                    key={r.id}
-                    className="px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 text-sm hover:bg-slate-50/70 transition-fast"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="font-medium text-slate-900">{r.reelTitle}</p>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        {r.creatorHandle}
-                        <span aria-hidden="true" className="mx-1.5">
-                          ·
-                        </span>
-                        {r.category}
-                        {r.commentText ? (
-                          <>
-                            <span aria-hidden="true" className="mx-1.5">
-                              ·
-                            </span>
-                            Comentário: "{r.commentText}"
-                          </>
-                        ) : null}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-3 shrink-0">
-                      <div className="text-right font-mono tabular-nums text-xs text-slate-600">
-                        <span className="font-semibold text-slate-900">
-                          {SIGNAL_LABELS_PT[r.interactionType]}
-                        </span>
-                        <span aria-hidden="true" className="mx-1.5 text-slate-300">
-                          ·
-                        </span>
-                        <span>{r.watchCompletionPct}% visto</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteInteraction(r.id)}
-                        aria-label={`Remover sinal ${r.reelTitle}`}
-                        title="Remover este sinal"
-                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded-md hover:bg-rose-50 transition-fast"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                    </div>
+          <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
+            {friendInteractions.map((item) => (
+              <div
+                key={item.id}
+                className="p-3.5 rounded-lg bg-[#111622] border border-white/[0.06] hover:border-white/[0.14] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-1 min-w-0">
+                  {/* Inline Unboxed Metadata Line (Zero-Pill Discipline) */}
+                  <div className="text-[11px] font-mono-tabular text-slate-400 flex flex-wrap items-center gap-1.5">
+                    <span className="font-bold text-amber-400 uppercase">
+                      {SIGNAL_LABELS_PT[item.interactionType]}
+                    </span>
+                    <span>·</span>
+                    <span className="text-slate-300">{item.category}</span>
+                    <span>·</span>
+                    <span>
+                      {item.mediaType === 'carousel'
+                        ? `Carrossel (${item.carouselMediaCount ?? 2} itens)`
+                        : item.mediaType === 'post'
+                          ? 'Post'
+                          : 'Reel'}
+                    </span>
+                    {item.shortcode && (
+                      <>
+                        <span>·</span>
+                        <span className="text-slate-500">#{item.shortcode}</span>
+                      </>
+                    )}
+                    <span>·</span>
+                    <span>Criador: {item.creatorHandle}</span>
+                    {item.locationName && (
+                      <>
+                        <span>·</span>
+                        <span className="text-amber-300">Geo: {item.locationName}</span>
+                      </>
+                    )}
                   </div>
-                ))}
+
+                  <div className="text-xs font-medium text-slate-100 leading-relaxed">
+                    {item.reelTitle}
+                  </div>
+
+                  {item.commentText && (
+                    <div className="text-xs text-indigo-300 italic">
+                      Nota / Comentário: "{item.commentText}"
+                    </div>
+                  )}
+
+                  {/* Metrics sub-line */}
+                  <div className="text-[11px] font-mono-tabular text-slate-500 flex flex-wrap items-center gap-3 pt-0.5">
+                    {item.playCount !== undefined && (
+                      <span className="inline-flex items-center gap-1 text-slate-300">
+                        <Play className="w-3 h-3 text-amber-400" />
+                        {item.playCount.toLocaleString('pt-PT')} plays
+                      </span>
+                    )}
+                    {item.likesCount !== undefined && (
+                      <span>{item.likesCount.toLocaleString('pt-PT')} gostos no post</span>
+                    )}
+                    {item.commentsCount !== undefined && (
+                      <span>{item.commentsCount.toLocaleString('pt-PT')} coment.</span>
+                    )}
+                    {item.audioTitle && <span>Áudio: {item.audioTitle}</span>}
+                    {item.mentions && item.mentions.length > 0 && (
+                      <span className="text-indigo-400">
+                        Menções: {item.mentions.slice(0, 4).join(', ')}
+                      </span>
+                    )}
+                    <span>
+                      Retenção est.: {item.watchCompletionPct}% ({item.durationSeconds}s)
+                    </span>
+                  </div>
+                </div>
+
+                {item.mediaUrl && (
+                  <a
+                    href={item.mediaUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono-tabular text-slate-300 hover:text-amber-300 bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] shrink-0 self-start sm:self-center"
+                  >
+                    Abrir
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
               </div>
-            </div>
-          </>
-        )}
+            ))}
+          </div>
+        </section>
       </div>
     </div>
   );
-}
+};

@@ -43,49 +43,64 @@ export function decodeMetaMojibake(input: string): string {
 
 export function inferCategory(text: string): TopicCategory {
   const lower = decodeMetaMojibake(text).toLowerCase();
-  if (
-    /(casa|imóvel|imovel|crédito|credito|invest|finanç|financ|arquitetura|decor|apartamento|euribor|imt|arrendar|remodela|t2|t1|etf|poupança|poupanca|banco|imobili)/.test(
-      lower
-    )
-  ) {
-    return 'Finanças & Imobiliário';
+
+  const rules: Array<{ category: TopicCategory; patterns: RegExp[] }> = [
+    {
+      category: 'Viagens & Mudança',
+      patterns: [
+        /\b(viag\w*|jap[aã]o|kyoto|quioto|t[oó]quio|tokyo|voo\w*|hotel|roteiro|nomad\w*|n[oó]mada|mudan[cç]a|passaporte|airbnb|f[eé]rias|vanlife|alentejo|barcelona|it[aá]lia)\b/g,
+      ],
+    },
+    {
+      category: 'Tecnologia & IA',
+      patterns: [
+        /\b(ai|ia|automa[cç][aã]o|c[oó]digo|tech|software|agente\w*|llm\w*|api|program\w*|dev|dashboard|dados|infraestrutura|cloud|github|open[- ]source)\b/g,
+      ],
+    },
+    {
+      category: 'Carreira & Empreendedorismo',
+      patterns: [
+        /\b(saas|startup\w*|carreira|freelance\w*|neg[oó]cio\w*|empreend\w*|entrevista|produtiv\w*|b2b|cliente\w*|fatura\w*|founder|pre-seed|seed|marketing|vendas)\b/g,
+      ],
+    },
+    {
+      category: 'Finanças & Imobiliário',
+      patterns: [
+        /\b(casa|im[oó]ve\w*|cr[eé]dito|invest\w*|finan[cç]\w*|apartamento|loft|euribor|imt|arrendar|remodela\w*|t1|t2|t3|etf\w*|poupan[cç]a|banco\w*|imobili\w*|empreiteiro\w*|liquidez)\b/g,
+      ],
+    },
+    {
+      category: 'Fitness & Bem-Estar',
+      patterns: [
+        /\b(maratona\w*|hyrox|treino\w*|corrida|gin[aá]sio|prote[ií]na|fitness|yoga|sauna|banho frio|atleta|recupera\w*|muscula\w*|mobilidade|sono|hrv)\b/g,
+      ],
+    },
+    {
+      category: 'Gastronomia & Lifestyle',
+      patterns: [
+        /\b(caf[eé]|receita\w*|cer[aâ]mica|restaurante\w*|cozinha|estilo|atelier\w*|vinho\w*|jantar|brunch|espresso|v60|fotografia|arte|decora[cç][aã]o|arquitetura)\b/g,
+      ],
+    },
+  ];
+
+  let bestCategory: TopicCategory = 'Gastronomia & Lifestyle';
+  let bestScore = 0;
+
+  for (const rule of rules) {
+    let score = 0;
+    for (const pattern of rule.patterns) {
+      const matches = lower.match(pattern);
+      if (matches) {
+        score += matches.length;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestCategory = rule.category;
+    }
   }
-  if (
-    /(viag|jap|tóquio|toquio|quioto|voo|hotel|roteiro|mala|praia|alentejo|vanlife|nomad|nómada|ferias|férias|passaporte|airbnb|espanha|barcelona|italia|itália)/.test(
-      lower
-    )
-  ) {
-    return 'Viagens & Mudança';
-  }
-  if (
-    /(saas|startup|carreira|freelance|negócio|negocio|empreend|cv|entrevista|produtiv|b2b|clientes|fatura|remoto|trabalho|founder|marketing|vendas)/.test(
-      lower
-    )
-  ) {
-    return 'Carreira & Empreendedorismo';
-  }
-  if (
-    /(maratona|hyrox|treino|corrida|ginásio|ginasio|proteína|proteina|fitness|corr|yoga|sauna|banho frio|atleta|recupera|muscula|mobilidade|sono|hrv)/.test(
-      lower
-    )
-  ) {
-    return 'Fitness & Bem-Estar';
-  }
-  if (
-    /(ai|ia|automação|automacao|código|codigo|tech|app|software|modelo|gadget|agente|llm|api|program|dev|dashboard|dados)/.test(
-      lower
-    )
-  ) {
-    return 'Tecnologia & IA';
-  }
-  if (
-    /(café|cafe|receita|cerâmica|ceramica|restaurante|cozinha|estilo|atelier|vinho|jantar|brunch|espresso|v60|fotografia|arte|decoração)/.test(
-      lower
-    )
-  ) {
-    return 'Gastronomia & Lifestyle';
-  }
-  return 'Gastronomia & Lifestyle';
+
+  return bestCategory;
 }
 
 export function normalizeInteractionType(raw: unknown): InteractionType {
@@ -145,7 +160,7 @@ export function makeAvatarFallbackDataUrl(name: string): string {
       .slice(0, 2)
       .map((p) => p[0]?.toUpperCase() ?? '')
       .join('') || 'IG';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" fill="#E0E7FF"/><text x="64" y="72" text-anchor="middle" font-family="sans-serif" font-size="44" font-weight="600" fill="#3730A3">${initials}</text></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" fill="#131824"/><rect x="2" y="2" width="124" height="124" fill="none" stroke="#F59E0B" stroke-opacity="0.35" stroke-width="2"/><text x="64" y="74" text-anchor="middle" font-family="sans-serif" font-size="42" font-weight="700" fill="#F8FAFC">${initials}</text></svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
@@ -1080,7 +1095,7 @@ const httpsRegex = /https?:\/\/\S+/gi;
  * Transmits directly via `window.opener.postMessage` (bypasses `connect-src` CSP) and DevTools `copy()` / clipboard.
  */
 export function getInstagramWebExtractorScript(): string {
-  return `(async()=>{try{console.clear();console.log('%c[SignalGram] A ler Reels, republicações, gostos, comentários e amigos da sua sessão do Instagram...','color:#4f46e5;font-weight:bold;font-size:14px');const b=document.createElement('div');b.style.cssText='position:fixed;top:16px;right:16px;z-index:2147483647;background:#1e1b4b;color:#fff;padding:14px 20px;border-radius:12px;font-family:system-ui,sans-serif;font-size:13px;font-weight:600;box-shadow:0 10px 25px rgba(0,0,0,0.35);border:1px solid #4f46e5;max-width:440px;line-height:1.45';b.textContent='SignalGram: A ler Reels, republicações, gostos e comentários dos seus amigos...';document.body.appendChild(b);const csrf=(document.cookie.match(/csrftoken=([^;]+)/)||[])[1]||'';const uid=(document.cookie.match(/ds_user_id=([^;]+)/)||[])[1]||'';const H={'X-IG-App-ID':'936619743392459','X-ASBD-ID':'129477','X-IG-WWW-Claim':'0','X-Requested-With':'XMLHttpRequest','Accept':'*/*'};if(csrf)H['X-CSRFToken']=csrf;const bundle={following_users:[],friend_feeds:[],feed_items:[],items:[],inbox:null,dom_items:[]};const safeGet=async(u)=>{try{const r=await fetch(u,{headers:H,credentials:'include'});if(r.ok&&(r.headers.get('content-type')||'').includes('json'))return await r.json();}catch(e){}return null;};const [tlRes,flwRes,ibxRes]=await Promise.all([safeGet('https://www.instagram.com/api/v1/feed/timeline/'),uid?safeGet('https://www.instagram.com/api/v1/friendships/'+uid+'/following/?count=24'):Promise.resolve(null),safeGet('https://i.instagram.com/api/v1/direct_v2/inbox/?persistentBadging=true&folder=&limit=20&thread_message_limit=20')]);if(tlRes){if(Array.isArray(tlRes.feed_items))bundle.feed_items.push(...tlRes.feed_items);if(Array.isArray(tlRes.items))bundle.items.push(...tlRes.items);}if(flwRes&&Array.isArray(flwRes.users)){bundle.following_users.push(...flwRes.users);}if(ibxRes&&ibxRes.inbox){bundle.inbox=ibxRes.inbox;}const uniqFriends=[];const seenPk=new Set();bundle.following_users.forEach(u=>{const pk=String(u.pk||u.id||'');if(pk&&!seenPk.has(pk)){seenPk.add(pk);uniqFriends.push(u);}});bundle.following_users=uniqFriends;if(uniqFriends.length>0){b.textContent='SignalGram: A analisar Reels, republicações, gostos e comentários de '+Math.min(6,uniqFriends.length)+' amigos...';const fFeeds=await Promise.all(uniqFriends.slice(0,6).map(async(fr)=>{const fd=await safeGet('https://www.instagram.com/api/v1/feed/user/'+fr.pk+'/?count=8');return fd&&Array.isArray(fd.items)?{friend:fr,items:fd.items}:null;}));fFeeds.forEach(f=>{if(f)bundle.friend_feeds.push(f);});}const seenText=new Set();document.querySelectorAll('a[href*="/reel/"],a[href*="/p/"],article,div[role="listitem"],div[role="row"],div[role="button"]').forEach((el,i)=>{const a=el.tagName==='A'?el:el.querySelector('a[href*="/reel/"],a[href*="/p/"]');const uEl=el.querySelector('a[href^="/"]:not([href*="/reel/"]):not([href*="/p/"]):not([href*="/direct/"]):not([href*="/explore/"]):not([href*="/stories/"])')||el.querySelector('span[dir="auto"]');const rawName=uEl&&uEl.textContent?uEl.textContent.trim():'';const txt=(el.innerText||'').replace(/\\s+/g,' ').trim();if(txt.length>6&&!seenText.has(txt.slice(0,60))){seenText.add(txt.slice(0,60));const h=rawName&&rawName.length>=2&&rawName.length<=32?rawName:'@amigo.instagram';bundle.dom_items.push({friendHandle:h.startsWith('@')?h:'@'+h.toLowerCase().replace(/[^a-z0-9._]/g,'.').replace(/\\.+/g,'.'),friendName:rawName||h,reelTitle:txt.slice(0,130),reelId:a?a.href:'ig_dom_'+i,interactionType:location.pathname.includes('/direct')?'dm_share':'like',watchCompletionPct:95,timestamp:new Date().toISOString()});}});const totalFound=bundle.friend_feeds.reduce((acc,f)=>acc+(f.items?f.items.length:0),0)+bundle.feed_items.length+bundle.items.length+(bundle.inbox&&Array.isArray(bundle.inbox.threads)?bundle.inbox.threads.length:0)+bundle.dom_items.length;const jsonStr=JSON.stringify(bundle);let sentToOpener=false;if(window.opener){try{window.opener.postMessage({type:'SIGNALGRAM_BROWSER_RAW_SYNC',payload:bundle},'*');sentToOpener=true;}catch(e){}}let copied=false;try{if(typeof copy==='function'){copy(jsonStr);copied=true;}}catch(e){}if(!copied){try{await navigator.clipboard.writeText(jsonStr);copied=true;}catch(e){}}b.style.background='#065f46';b.style.borderColor='#10b981';b.textContent='SignalGram: '+uniqFriends.length+' amigos e '+totalFound+' sinais/Reels lidos! '+(sentToOpener?'Enviado automaticamente para a aba do SignalGram!':'Dados copiados! Volte à aba do SignalGram e faça Ctrl+V.');console.log('%c[SignalGram] Concluído! Amigos: '+uniqFriends.length+' | Sinais/Reels: '+totalFound,'color:#10b981;font-weight:bold;font-size:14px');setTimeout(()=>b.remove(),9000);}catch(e){console.error('[SignalGram Erro]',e);}})();`;
+  return `(async()=>{try{console.clear();console.log('%c[SignalGram] A extrair Dossiers de Conta, Reels, republicações, gostos e comentários da sua sessão do Instagram...','color:#f59e0b;font-weight:bold;font-size:14px');const b=document.createElement('div');b.style.cssText='position:fixed;top:16px;right:16px;z-index:2147483647;background:#090b10;color:#f8fafc;padding:14px 20px;border-radius:10px;font-family:system-ui,sans-serif;font-size:13px;font-weight:600;box-shadow:0 16px 36px rgba(0,0,0,0.65);border:1px solid rgba(245,158,11,0.45);max-width:440px;line-height:1.45';b.textContent='SignalGram: A extrair dossiers de perfil, Reels, republicações, gostos e comentários...';document.body.appendChild(b);const csrf=(document.cookie.match(/csrftoken=([^;]+)/)||[])[1]||'';const uid=(document.cookie.match(/ds_user_id=([^;]+)/)||[])[1]||'';const H={'X-IG-App-ID':'936619743392459','X-ASBD-ID':'129477','X-IG-WWW-Claim':'0','X-Requested-With':'XMLHttpRequest','Accept':'*/*'};if(csrf)H['X-CSRFToken']=csrf;const bundle={following_users:[],friend_feeds:[],feed_items:[],items:[],inbox:null,dom_items:[]};const safeGet=async(u)=>{try{const r=await fetch(u,{headers:H,credentials:'include'});if(r.ok&&(r.headers.get('content-type')||'').includes('json'))return await r.json();}catch(e){}return null;};const [tlRes,flwRes,ibxRes]=await Promise.all([safeGet('https://www.instagram.com/api/v1/feed/timeline/'),uid?safeGet('https://www.instagram.com/api/v1/friendships/'+uid+'/following/?count=24'):Promise.resolve(null),safeGet('https://i.instagram.com/api/v1/direct_v2/inbox/?persistentBadging=true&folder=&limit=20&thread_message_limit=20')]);if(tlRes){if(Array.isArray(tlRes.feed_items))bundle.feed_items.push(...tlRes.feed_items);if(Array.isArray(tlRes.items))bundle.items.push(...tlRes.items);}if(flwRes&&Array.isArray(flwRes.users)){bundle.following_users.push(...flwRes.users);}if(ibxRes&&ibxRes.inbox){bundle.inbox=ibxRes.inbox;}const uniqFriends=[];const seenPk=new Set();bundle.following_users.forEach(u=>{const pk=String(u.pk||u.id||'');if(pk&&!seenPk.has(pk)){seenPk.add(pk);uniqFriends.push(u);}});bundle.following_users=uniqFriends;if(uniqFriends.length>0){b.textContent='SignalGram: A inspecionar dossiers completos e Reels de '+Math.min(6,uniqFriends.length)+' contas...';const fFeeds=await Promise.all(uniqFriends.slice(0,6).map(async(fr)=>{const [fd,wp]=await Promise.all([safeGet('https://www.instagram.com/api/v1/feed/user/'+fr.pk+'/?count=10'),fr.username?safeGet('https://www.instagram.com/api/v1/users/web_profile_info/?username='+encodeURIComponent(fr.username)):Promise.resolve(null)]);const profUser=wp&&wp.data&&wp.data.user?wp.data.user:fr;const edgeMedia=profUser&&profUser.edge_owner_to_timeline_media&&Array.isArray(profUser.edge_owner_to_timeline_media.edges)?profUser.edge_owner_to_timeline_media.edges:[];const items=[...(fd&&Array.isArray(fd.items)?fd.items:[]),...edgeMedia];return items.length>0||profUser?{friend:profUser,items}:null;}));fFeeds.forEach(f=>{if(f)bundle.friend_feeds.push(f);});}const seenText=new Set();document.querySelectorAll('a[href*="/reel/"],a[href*="/p/"],article,div[role="listitem"],div[role="row"],div[role="button"]').forEach((el,i)=>{const a=el.tagName==='A'?el:el.querySelector('a[href*="/reel/"],a[href*="/p/"]');const uEl=el.querySelector('a[href^="/"]:not([href*="/reel/"]):not([href*="/p/"]):not([href*="/direct/"]):not([href*="/explore/"]):not([href*="/stories/"])')||el.querySelector('span[dir="auto"]');const rawName=uEl&&uEl.textContent?uEl.textContent.trim():'';const txt=(el.innerText||'').replace(/\\s+/g,' ').trim();if(txt.length>6&&!seenText.has(txt.slice(0,60))){seenText.add(txt.slice(0,60));const h=rawName&&rawName.length>=2&&rawName.length<=32?rawName:'@amigo.instagram';bundle.dom_items.push({friendHandle:h.startsWith('@')?h:'@'+h.toLowerCase().replace(/[^a-z0-9._]/g,'.').replace(/\\.+/g,'.'),friendName:rawName||h,reelTitle:txt.slice(0,130),reelId:a?a.href:'ig_dom_'+i,interactionType:location.pathname.includes('/direct')?'dm_share':'like',watchCompletionPct:95,timestamp:new Date().toISOString()});}});const totalFound=bundle.friend_feeds.reduce((acc,f)=>acc+(f.items?f.items.length:0),0)+bundle.feed_items.length+bundle.items.length+(bundle.inbox&&Array.isArray(bundle.inbox.threads)?bundle.inbox.threads.length:0)+bundle.dom_items.length;const jsonStr=JSON.stringify(bundle);let sentToOpener=false;if(window.opener){try{window.opener.postMessage({type:'SIGNALGRAM_BROWSER_RAW_SYNC',payload:bundle},'*');sentToOpener=true;}catch(e){}}let copied=false;try{if(typeof copy==='function'){copy(jsonStr);copied=true;}}catch(e){}if(!copied){try{await navigator.clipboard.writeText(jsonStr);copied=true;}catch(e){}}b.style.background='#064e3b';b.style.borderColor='#10b981';b.textContent='SignalGram: '+uniqFriends.length+' dossiers e '+totalFound+' sinais/Reels lidos! '+(sentToOpener?'Transmitido automaticamente para o SignalGram!':'Dados copiados! Volte ao SignalGram e faça Ctrl+V.');console.log('%c[SignalGram] Concluído! Contas: '+uniqFriends.length+' | Sinais/Reels: '+totalFound,'color:#10b981;font-weight:bold;font-size:14px');setTimeout(()=>b.remove(),9000);}catch(e){console.error('[SignalGram Erro]',e);}})();`;
 }
 
 

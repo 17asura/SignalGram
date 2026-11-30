@@ -1,422 +1,649 @@
-import { useState } from 'react';
-import { ArrowUpDown, Download } from 'lucide-react';
+import React from 'react';
+import {
+  Activity,
+  ArrowUpRight,
+  Compass,
+  Link2,
+  Radar,
+  Radio,
+  Sparkles,
+  TrendingUp,
+  Users,
+} from 'lucide-react';
 import type {
   AnalyticsFilter,
   CircleDashboardAnalytics,
   FriendProfile,
-  InteractionType,
+  InstagramAccountStatus,
   TimeframeDays,
-} from '../types/analytics';
-import { ALL_SIGNAL_TYPES, SIGNAL_LABELS_PT } from '../utils/analyticsEngine';
+} from '../types/analytics.ts';
 import {
-  ActivityHeatmapChart,
-  EmergingInterestsLineChart,
-  ProbabilityRadarAndHypotheses,
-  SignalBreakdownChart,
-} from './Charts';
+  ALL_CATEGORIES,
+  ALL_SIGNAL_TYPES,
+  SIGNAL_LABELS_PT,
+} from '../utils/analyticsEngine.ts';
+import {
+  ActivityHeatmap,
+  EmergingTrajectoryChart,
+  TopicRadarChart,
+} from './Charts.tsx';
 
 interface OverviewViewProps {
   analytics: CircleDashboardAnalytics;
   friends: FriendProfile[];
   filter: AnalyticsFilter;
   onFilterChange: (next: AnalyticsFilter) => void;
-  onSelectFriend: (friendId: string) => void;
+  onSelectFriendDossier: (friendId: string) => void;
   onOpenConnect: () => void;
-  onExportCsv: () => void;
+  onOpenCollectors?: () => void;
+  instagramStatus: InstagramAccountStatus | null;
 }
 
-type SortField = 'intent' | 'thoughtProb' | 'planProb' | 'retention';
+const TIMEFRAMES: Array<{ days: TimeframeDays; label: string }> = [
+  { days: 7, label: '7D' },
+  { days: 30, label: '30D' },
+  { days: 90, label: '90D' },
+];
 
-export function OverviewView({
+export const OverviewView: React.FC<OverviewViewProps> = ({
   analytics,
   friends,
   filter,
   onFilterChange,
-  onSelectFriend,
+  onSelectFriendDossier,
   onOpenConnect,
-  onExportCsv,
-}: OverviewViewProps) {
-  const timeframes: TimeframeDays[] = [7, 30, 90];
-  const [sortField, setSortField] = useState<SortField>('intent');
-  const [sortDesc, setSortDesc] = useState(true);
-
-  const handleSort = (field: SortField) => {
-    if (sortField === field) {
-      setSortDesc((prev) => !prev);
-    } else {
-      setSortField(field);
-      setSortDesc(true);
-    }
-  };
-
-  const sortedFriends = [...analytics.friendAnalyses].sort((a, b) => {
-    const mult = sortDesc ? 1 : -1;
-    if (sortField === 'thoughtProb') {
-      return ((b.thoughts[0]?.probabilityPct ?? 0) - (a.thoughts[0]?.probabilityPct ?? 0)) * mult;
-    }
-    if (sortField === 'planProb') {
-      return ((b.plans[0]?.probabilityPct ?? 0) - (a.plans[0]?.probabilityPct ?? 0)) * mult;
-    }
-    if (sortField === 'retention') {
-      return (b.avgWatchCompletionPct - a.avgWatchCompletionPct) * mult;
-    }
-    return (b.weightedIntentScore - a.weightedIntentScore) * mult;
+  onOpenCollectors,
+  instagramStatus,
+}) => {
+  const radarScores = ALL_CATEGORIES.map((category) => {
+    const row = analytics.signalMatrix.find((r) => r.category === category);
+    return {
+      category,
+      probabilityPct: row?.probabilityPct ?? 0,
+    };
   });
 
-  return (
-    <div className="flex flex-col gap-6 animate-view-enter">
-      {/* Filter Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-end justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex flex-col gap-1">
-            <label htmlFor="filter-friend" className="text-[11px] font-medium text-slate-500">
-              Amigo monitorizado
-            </label>
-            <select
-              id="filter-friend"
-              value={filter.friendId}
-              onChange={(e) => onFilterChange({ ...filter, friendId: e.target.value })}
-              className="h-9 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600 transition-fast"
-            >
-              <option value="all">Todos os amigos ({friends.length})</option>
-              {friends.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name} ({f.handle})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <label htmlFor="filter-signal" className="text-[11px] font-medium text-slate-500">
-              Tipo de interação
-            </label>
-            <select
-              id="filter-signal"
-              value={filter.signalType}
-              onChange={(e) =>
-                onFilterChange({
-                  ...filter,
-                  signalType: e.target.value as InteractionType | 'all',
-                })
-              }
-              className="h-9 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600 transition-fast"
-            >
-              <option value="all">Todos os sinais</option>
-              {ALL_SIGNAL_TYPES.map((sig) => (
-                <option key={sig} value={sig}>
-                  {SIGNAL_LABELS_PT[sig]}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="flex flex-col gap-1">
-            <span className="text-[11px] font-medium text-slate-500">Janela temporal</span>
-            <div
-              role="group"
-              aria-label="Selecionar janela temporal"
-              className="inline-flex items-center p-1 bg-slate-100 rounded-lg"
-            >
-              {timeframes.map((days) => (
-                <button
-                  key={days}
-                  type="button"
-                  onClick={() => onFilterChange({ ...filter, timeframeDays: days })}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-fast whitespace-nowrap shrink-0 ${
-                    filter.timeframeDays === days
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {days} dias
-                </button>
-              ))}
+  if (analytics.totalInteractions === 0 && friends.length === 0) {
+    return (
+      <div className="space-y-6">
+        <div className="relative overflow-hidden bg-[#0E121A] border border-white/[0.08] rounded-xl p-7 sm:p-10 shadow-2xl">
+          <div className="max-w-3xl space-y-5">
+            <div className="text-[11px] font-mono-tabular uppercase tracking-[0.18em] text-amber-400">
+              MOTOR DE INTELIGÊNCIA COMPORTAMENTAL · ARQUITETURA ACCOUNT-SCRAPER
             </div>
-          </div>
 
-          <button
-            type="button"
-            onClick={onExportCsv}
-            title="Exportar interações filtradas em formato CSV"
-            className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-50 transition-fast whitespace-nowrap shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            Exportar CSV
-          </button>
-        </div>
-      </div>
-
-      {/* 4-Column KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Amigos com Sinais Ativos</p>
-          <p className="text-2xl font-semibold text-slate-900 font-mono tabular-nums mt-2">
-            {analytics.totalFriendsAnalyzed}
-          </p>
-          <p className="text-xs text-slate-500 mt-1">
-            De {friends.length} perfis no círculo
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Interações em Reels</p>
-          <p className="text-2xl font-semibold text-slate-900 font-mono tabular-nums mt-2">
-            {analytics.totalInteractions}
-          </p>
-          <p className="text-xs text-slate-500 mt-1">
-            Últimos {filter.timeframeDays} dias analisados
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Probabilidade Média de Plano</p>
-          <p className="text-2xl font-semibold text-indigo-600 font-mono tabular-nums mt-2">
-            {analytics.avgPlanIntentPct}%
-          </p>
-          <p className="text-xs text-slate-500 mt-1">
-            Baseada em partilhas DM e guardados
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Interesse Emergente Líder</p>
-          {analytics.totalInteractions === 0 ? (
-            <>
-              <p className="text-sm font-semibold text-slate-400 mt-2 leading-snug">
-                Aguardando sessão
-              </p>
-              <p className="text-xs font-mono tabular-nums text-slate-400 mt-1.5">
-                0% prob. · 0% crescimento
-              </p>
-            </>
-          ) : (
-            <>
-              <p
-                className="text-sm font-semibold text-slate-900 mt-2 leading-snug"
-                title={analytics.topEmergingTopic.topic}
-              >
-                {analytics.topEmergingTopic.topic}
-              </p>
-              <p className="text-xs font-mono tabular-nums text-teal-700 mt-1.5">
-                {analytics.topEmergingTopic.probabilityPct}% prob.
-                <span aria-hidden="true" className="mx-1.5 text-slate-300">
-                  ·
-                </span>
-                {analytics.topEmergingTopic.growthDeltaPct >= 0
-                  ? `+${analytics.topEmergingTopic.growthDeltaPct}%`
-                  : `${analytics.topEmergingTopic.growthDeltaPct}%`}{' '}
-                crescimento
-              </p>
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Empty state: either no Instagram session connected yet, or active filters match 0 items */}
-      {friends.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center flex flex-col items-center gap-4">
-          <div className="max-w-lg flex flex-col gap-2">
-            <h2 className="text-lg font-semibold text-slate-900">
-              Ligue a sua sessão do Instagram no browser para iniciar a análise real
+            <h2 className="text-2xl sm:text-3xl font-bold text-slate-50 tracking-tight leading-tight">
+              Inspecione Dossiers de Conta, Republicações, Comentários e Gostos Reais
             </h2>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              Esta aplicação não apresenta dados de teste nem perfis fictícios. Conecte a sessão do
-              Instagram onde já iniciou sessão no seu navegador para ler automaticamente os Reels,
-              comentários, gostos e partilhas por DM dos seus amigos e calcular suposições
-              probabilísticas baseadas no que sabe sobre cada pessoa.
+
+            <p className="text-sm sm:text-base text-slate-400 leading-relaxed">
+              O SignalGram opera exclusivamente com telemetria real da sua sessão do Instagram.
+              Recolhe metadados completos de perfil (biografia, categoria profissional, rácio de
+              seguidores, geolocalizações e rede de menções) e analisa Republicações (Reposts),
+              Comentários e Gostos em Reels e Publicações — com exclusão integral de Stories.
             </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-3 mt-1">
-            <button
-              type="button"
-              onClick={onOpenConnect}
-              className="px-5 py-2.5 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-fast"
-            >
-              Ligar Sessão do Instagram no Browser
-            </button>
-          </div>
-        </div>
-      ) : analytics.totalInteractions === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center flex flex-col items-center gap-3">
-          <p className="text-base font-semibold text-slate-900">
-            Nenhuma interação encontrada para os filtros selecionados
-          </p>
-          <p className="text-sm text-slate-500 max-w-md">
-            Alargue a janela temporal para 30 ou 90 dias, limpe o filtro de sinal ou sincronize
-            novos registos da sua sessão do Instagram.
-          </p>
-          <div className="flex items-center gap-3 mt-2">
-            <button
-              type="button"
-              onClick={() =>
-                onFilterChange({ timeframeDays: 90, friendId: 'all', signalType: 'all' })
-              }
-              className="px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 transition-fast"
-            >
-              Repor filtros
-            </button>
-            <button
-              type="button"
-              onClick={onOpenConnect}
-              className="px-4 py-2 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 transition-fast"
-            >
-              Sincronizar Sessão Instagram
-            </button>
-          </div>
-        </div>
-      ) : (
-        <>
-          {/* Focal Visual Anchor: Radar + Hypotheses (7 cols) & Emerging Trends (5 cols) */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-            <div className="lg:col-span-7 flex flex-col">
-              <ProbabilityRadarAndHypotheses
-                signalMatrix={analytics.signalMatrix}
-                thoughts={analytics.circleThoughts}
-                plans={analytics.circlePlans}
-              />
-            </div>
-            <div className="lg:col-span-5 flex flex-col">
-              <EmergingInterestsLineChart
-                trends={analytics.emergingInterests}
-                weekLabels={analytics.weekLabels}
-              />
-            </div>
-          </div>
 
-          {/* Secondary Charts Row */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-            <SignalBreakdownChart signalMatrix={analytics.signalMatrix} />
-            <ActivityHeatmapChart cells={analytics.hourlyHeatmap} />
-          </div>
+            <div className="pt-2 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={onOpenConnect}
+                className="inline-flex items-center gap-2.5 px-5 py-2.5 rounded-lg text-sm font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Link2 className="w-4 h-4" />
+                {instagramStatus?.connected
+                  ? 'Sincronizar Sessão do Browser'
+                  : 'Ligar Sessão Instagram'}
+              </button>
 
-          {/* Friend Quick Probability Ranking Table */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900">
-                  Resumo Probabilístico por Amigo
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Clique nos cabeçalhos numéricos para ordenar ou selecione um perfil para análise
-                  detalhada
+              {onOpenCollectors && (
+                <button
+                  type="button"
+                  onClick={onOpenCollectors}
+                  className="inline-flex items-center gap-2.5 px-5 py-2.5 rounded-lg text-sm font-semibold bg-white/[0.04] text-slate-100 border border-white/[0.1] hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Radio className="w-4 h-4 text-amber-400" />
+                  Abrir Scraper Minucioso de Conta &amp; Coletores
+                </button>
+              )}
+            </div>
+
+            <div className="pt-6 grid grid-cols-1 sm:grid-cols-3 gap-4 border-t border-white/[0.08]">
+              <div className="bg-[#111622] border border-white/[0.06] rounded-lg p-4">
+                <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-amber-400 mb-1">
+                  01 · Dossier de Conta
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Extração minuciosa ao estilo <span className="text-slate-200 font-mono-tabular">instagram-account-scraper</span>: biografia, seguidores, categoria, website, verificados e taxa de engagement.
+                </p>
+              </div>
+              <div className="bg-[#111622] border border-white/[0.06] rounded-lg p-4">
+                <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-indigo-400 mb-1">
+                  02 · Telemetria de Reels &amp; Posts
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Shortcodes, playCount, likesCount, commentsCount, duração de vídeo, faixas de áudio, geolocalizações e utilizadores identificados.
+                </p>
+              </div>
+              <div className="bg-[#111622] border border-white/[0.06] rounded-lg p-4">
+                <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-emerald-400 mb-1">
+                  03 · Previsão Probabilística
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Ponderação determinística de Republicações (4.2x) e Comentários (2.9x) face a Gostos (1.0x) para prever pensamentos e planos a 30–90 dias.
                 </p>
               </div>
             </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-100 text-[11px] font-medium text-slate-500 bg-slate-50/70">
-                    <th className="py-3 px-6">
-                      <button
-                        type="button"
-                        onClick={() => handleSort('intent')}
-                        className="inline-flex items-center gap-1 hover:text-slate-900"
-                      >
-                        Amigo
-                        <ArrowUpDown className="w-3 h-3" aria-hidden="true" />
-                      </button>
-                    </th>
-                    <th className="py-3 px-4">Pensamento Mais Provável</th>
-                    <th className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleSort('thoughtProb')}
-                        className="inline-flex items-center justify-end gap-1 hover:text-slate-900 ml-auto"
-                      >
-                        Prob. Pensamento
-                        <ArrowUpDown className="w-3 h-3" aria-hidden="true" />
-                      </button>
-                    </th>
-                    <th className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleSort('planProb')}
-                        className="inline-flex items-center justify-end gap-1 hover:text-slate-900 ml-auto"
-                      >
-                        Prob. Plano
-                        <ArrowUpDown className="w-3 h-3" aria-hidden="true" />
-                      </button>
-                    </th>
-                    <th className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleSort('retention')}
-                        className="inline-flex items-center justify-end gap-1 hover:text-slate-900 ml-auto"
-                      >
-                        Retenção Média
-                        <ArrowUpDown className="w-3 h-3" aria-hidden="true" />
-                      </button>
-                    </th>
-                    <th className="py-3 px-6 text-right">Ação</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {sortedFriends.map((item) => {
-                    const topThought = item.thoughts[0];
-                    const topPlan = item.plans[0];
-                    return (
-                      <tr
-                        key={item.friend.id}
-                        className="hover:bg-slate-50/80 transition-fast"
-                      >
-                        <td className="py-3 px-6">
-                          <div className="flex items-center gap-3">
-                            <img
-                              src={item.friend.avatarUrl}
-                              alt={item.friend.name}
-                              referrerPolicy="no-referrer"
-                              className="w-8 h-8 rounded-full object-cover bg-slate-100 shrink-0"
-                            />
-                            <div className="min-w-0">
-                              <p className="font-medium text-slate-900 truncate">
-                                {item.friend.name}
-                              </p>
-                              <p className="text-xs text-slate-500 truncate">
-                                {item.friend.handle}
-                                <span aria-hidden="true" className="mx-1.5">
-                                  ·
-                                </span>
-                                {item.totalInteractions} sinais
-                              </p>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 max-w-xs">
-                          <p className="text-slate-700 truncate">
-                            {topThought?.label ?? 'Sem sinais neste período'}
-                          </p>
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-indigo-600">
-                          {topThought ? `${topThought.probabilityPct}%` : '—'}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-teal-700">
-                          {topPlan ? `${topPlan.probabilityPct}%` : '—'}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
-                          {item.totalInteractions > 0 ? `${item.avgWatchCompletionPct}%` : '—'}
-                        </td>
-                        <td className="py-3 px-6 text-right">
-                          <button
-                            type="button"
-                            onClick={() => onSelectFriend(item.friend.id)}
-                            className="text-xs font-medium text-indigo-600 hover:text-indigo-800 whitespace-nowrap"
-                          >
-                            Ver perfil
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
           </div>
-        </>
-      )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Control & Filter Bar */}
+      <div className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div>
+          <div className="text-[10px] font-mono-tabular uppercase tracking-[0.16em] text-amber-400">
+            TELEMETRIA AGREGADA DO CÍRCULO
+          </div>
+          <h2 className="text-lg font-bold text-slate-100 tracking-tight">
+            Matriz Probabilística de Pensamentos, Planos e Vetores Emergentes
+          </h2>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Timeframe Selector */}
+          <div
+            className="inline-flex rounded-lg bg-[#090B10] p-1 border border-white/[0.08]"
+            role="group"
+            aria-label="Janela temporal"
+          >
+            {TIMEFRAMES.map((tf) => {
+              const active = filter.timeframeDays === tf.days;
+              return (
+                <button
+                  key={tf.days}
+                  type="button"
+                  onClick={() =>
+                    onFilterChange({ ...filter, timeframeDays: tf.days })
+                  }
+                  className={`px-3 py-1 text-xs font-mono-tabular font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {tf.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Friend Filter */}
+          <select
+            aria-label="Filtrar por conta"
+            value={filter.friendId}
+            onChange={(e) =>
+              onFilterChange({ ...filter, friendId: e.target.value })
+            }
+            className="bg-[#090B10] border border-white/[0.1] rounded-lg px-3 py-1.5 text-xs font-medium text-slate-200 focus:outline-none focus:border-amber-500/60"
+          >
+            <option value="all">Todas as contas ({friends.length})</option>
+            {friends.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name} ({f.handle})
+              </option>
+            ))}
+          </select>
+
+          {/* Signal Filter */}
+          <select
+            aria-label="Filtrar por tipo de sinal"
+            value={filter.signalType}
+            onChange={(e) =>
+              onFilterChange({
+                ...filter,
+                signalType: e.target.value as AnalyticsFilter['signalType'],
+              })
+            }
+            className="bg-[#090B10] border border-white/[0.1] rounded-lg px-3 py-1.5 text-xs font-medium text-slate-200 focus:outline-none focus:border-amber-500/60"
+          >
+            <option value="all">Todos os sinais (Repost, Comentário, Gosto...)</option>
+            {ALL_SIGNAL_TYPES.map((sig) => (
+              <option key={sig} value={sig}>
+                Apenas {SIGNAL_LABELS_PT[sig]}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* KPI Telemetry Strip (4 cards, max 3 data points per card) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-4">
+          <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
+            <span className=" uppercase tracking-wider font-mono-tabular text-[11px]">
+              Dossiers Ativos
+            </span>
+            <Users className="w-4 h-4 text-amber-400" />
+          </div>
+          <div className="text-2xl font-bold text-slate-50 font-mono-tabular">
+            {analytics.totalFriendsAnalyzed}
+            <span className="text-sm font-normal text-slate-500">
+              {' '}
+              / {friends.length}
+            </span>
+          </div>
+          <div className="mt-1 text-xs text-slate-400">
+            Contas com telemetria na janela {filter.timeframeDays}D
+          </div>
+        </div>
+
+        <div className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-4">
+          <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
+            <span className="uppercase tracking-wider font-mono-tabular text-[11px]">
+              Sinais Ingeridos
+            </span>
+            <Activity className="w-4 h-4 text-indigo-400" />
+          </div>
+          <div className="text-2xl font-bold text-slate-50 font-mono-tabular">
+            {analytics.totalInteractions}
+          </div>
+          <div className="mt-1 text-xs text-slate-400">
+            Reels, publicações, reposts e comentários
+          </div>
+        </div>
+
+        <div className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-4">
+          <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
+            <span className="uppercase tracking-wider font-mono-tabular text-[11px]">
+              Prob. Média de Plano
+            </span>
+            <Compass className="w-4 h-4 text-emerald-400" />
+          </div>
+          <div className="text-2xl font-bold text-amber-400 font-mono-tabular">
+            {analytics.avgPlanIntentPct}%
+          </div>
+          <div className="mt-1 text-xs text-slate-400">
+            Intenção prática estimada a 30–90 dias
+          </div>
+        </div>
+
+        <div className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-4">
+          <div className="flex items-center justify-between text-xs text-slate-400 mb-2">
+            <span className="uppercase tracking-wider font-mono-tabular text-[11px]">
+              Vetor em Aceleração
+            </span>
+            <TrendingUp className="w-4 h-4 text-amber-400" />
+          </div>
+          <div className="text-base font-bold text-slate-100 truncate">
+            {analytics.topEmergingTopic.topic}
+          </div>
+          <div className="mt-1 text-xs font-mono-tabular text-emerald-400">
+            {analytics.topEmergingTopic.probabilityPct}% prob. ·{' '}
+            {analytics.topEmergingTopic.growthDeltaPct >= 0 ? '+' : ''}
+            {analytics.topEmergingTopic.growthDeltaPct}% (4 sem.)
+          </div>
+        </div>
+      </div>
+
+      {/* Main Split: Thoughts (Left) & Plans 30-90d (Right) — Zero Static Pills */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Probable Current Thoughts */}
+        <section className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-5 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between pb-3 mb-4 border-b border-white/[0.07]">
+              <div>
+                <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-amber-400">
+                  VETOR COGNITIVO ATUAL
+                </div>
+                <h3 className="text-base font-bold text-slate-100">
+                  Pensamentos Mais Prováveis (%)
+                </h3>
+              </div>
+              <Sparkles className="w-4 h-4 text-amber-400" />
+            </div>
+
+            {analytics.circleThoughts.length === 0 ? (
+              <p className="text-sm text-slate-500 py-8 text-center">
+                Sem sinais suficientes para o filtro selecionado.
+              </p>
+            ) : (
+              <div className="space-y-4">
+                {analytics.circleThoughts.map((h) => (
+                  <div
+                    key={h.id}
+                    className="p-3.5 rounded-lg bg-[#111622] border border-white/[0.06] space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="text-[11px] font-mono-tabular text-amber-400/90">
+                          {h.category} · {h.evidenceCount}{' '}
+                          {h.evidenceCount === 1 ? 'evidência' : 'evidências'} · Conf.{' '}
+                          {h.confidencePct}%
+                        </div>
+                        <div className="text-sm font-semibold text-slate-100">
+                          {h.label}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <span className="text-lg font-bold font-mono-tabular text-amber-400">
+                          {h.probabilityPct}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="w-full h-1.5 bg-white/[0.06] rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-amber-500 to-amber-300 rounded-full"
+                        style={{ width: `${h.probabilityPct}%` }}
+                      />
+                    </div>
+
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      {h.rationale}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Estimated Plans 30-90 Days */}
+        <section className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-5 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between pb-3 mb-4 border-b border-white/[0.07]">
+              <div>
+                <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-indigo-400">
+                  PROJEÇÃO DE AÇÃO PRÁTICA (30–90 DIAS)
+                </div>
+                <h3 className="text-base font-bold text-slate-100">
+                  Planos &amp; Decisões Estimadas (%)
+                </h3>
+              </div>
+              <Compass className="w-4 h-4 text-indigo-400" />
+            </div>
+
+            {analytics.circlePlans.length === 0 ? (
+              <p className="text-sm text-slate-500 py-8 text-center">
+                Sem sinais determinísticos suficientes neste período.
+              </p>
+            ) : (
+              <div className="space-y-4">
+                {analytics.circlePlans.map((p) => (
+                  <div
+                    key={p.id}
+                    className="p-3.5 rounded-lg bg-[#111622] border border-white/[0.06] space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="text-[11px] font-mono-tabular text-indigo-300">
+                          {p.category} · {p.evidenceCount}{' '}
+                          {p.evidenceCount === 1 ? 'sinal' : 'sinais'} · Conf.{' '}
+                          {p.confidencePct}%
+                        </div>
+                        <div className="text-sm font-semibold text-slate-100">
+                          {p.label}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <span className="text-lg font-bold font-mono-tabular text-indigo-400">
+                          {p.probabilityPct}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="w-full h-1.5 bg-white/[0.06] rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-indigo-500 to-amber-400 rounded-full"
+                        style={{ width: `${p.probabilityPct}%` }}
+                      />
+                    </div>
+
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      {p.rationale}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Vector Radar + 4-Week Emerging Trajectory */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <section className="lg:col-span-5 bg-[#0E121A] border border-white/[0.08] rounded-xl p-5">
+          <div className="flex items-center justify-between pb-3 mb-3 border-b border-white/[0.07]">
+            <div>
+              <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-slate-400">
+                DISTRIBUIÇÃO MULTIDOMÍNIO
+              </div>
+              <h3 className="text-base font-bold text-slate-100">
+                Radar de Dominância Temática
+              </h3>
+            </div>
+            <Radar className="w-4 h-4 text-amber-400" />
+          </div>
+
+          <TopicRadarChart
+            primaryLabel="Probabilidade do Círculo"
+            primaryScores={radarScores}
+            allCategories={ALL_CATEGORIES}
+          />
+        </section>
+
+        <section className="lg:col-span-7 bg-[#0E121A] border border-white/[0.08] rounded-xl p-5">
+          <div className="flex items-center justify-between pb-3 mb-4 border-b border-white/[0.07]">
+            <div>
+              <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-slate-400">
+                ACELERAÇÃO TEMPORAL (4 SEMANAS)
+              </div>
+              <h3 className="text-base font-bold text-slate-100">
+                Trajetória de Interesses Emergentes
+              </h3>
+            </div>
+            <TrendingUp className="w-4 h-4 text-emerald-400" />
+          </div>
+
+          <EmergingTrajectoryChart
+            trends={analytics.emergingInterests}
+            weekLabels={analytics.weekLabels}
+          />
+        </section>
+      </div>
+
+      {/* Friend Account Dossiers Summary Strip */}
+      <section className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-5">
+        <div className="flex items-center justify-between pb-3 mb-4 border-b border-white/[0.07]">
+          <div>
+            <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-amber-400">
+              DOSSIERS INDIVIDUAIS ORDENADOS POR SCORE DE INTENÇÃO
+            </div>
+            <h3 className="text-base font-bold text-slate-100">
+              Perfis Monitorizados &amp; Previsão Principal
+            </h3>
+          </div>
+          <span className="text-xs font-mono-tabular text-slate-400">
+            Clique num perfil para abrir o Dossier Minucioso
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {analytics.friendAnalyses.map((fa) => {
+            const topThought = fa.thoughts[0];
+            const topPlan = fa.plans[0];
+            const d = fa.friend.dossier;
+            return (
+              <div
+                key={fa.friend.id}
+                onClick={() => onSelectFriendDossier(fa.friend.id)}
+                className="group bg-[#111622] hover:bg-[#151C2C] border border-white/[0.07] hover:border-amber-500/40 rounded-xl p-4 transition-all cursor-pointer flex flex-col justify-between gap-3"
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={fa.friend.avatarUrl}
+                        alt={fa.friend.name}
+                        className="w-10 h-10 rounded-full object-cover border border-white/[0.15] shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <h4 className="text-sm font-bold text-slate-100 truncate group-hover:text-amber-300 transition-colors">
+                            {fa.friend.name}
+                          </h4>
+                          {d?.isVerified && (
+                            <span
+                              title="Conta Verificada"
+                              className="text-[10px] font-mono-tabular text-amber-400"
+                            >
+                              ✓
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs font-mono-tabular text-slate-400 truncate">
+                          {fa.friend.handle} · {fa.totalInteractions} sinais
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <div className="text-xs font-mono-tabular font-bold text-amber-400">
+                        {fa.weightedIntentScore} pts
+                      </div>
+                      <div className="text-[10px] font-mono-tabular text-slate-500">
+                        {fa.engagementVelocityDeltaPct >= 0 ? '+' : ''}
+                        {fa.engagementVelocityDeltaPct}% vel.
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Account Scraper Profile Metrics Line (Zero Pills) */}
+                  {d && (d.followersCount !== undefined || d.biography) && (
+                    <div className="pt-2 border-t border-white/[0.05] text-[11px] text-slate-400 space-y-1">
+                      {d.followersCount !== undefined && (
+                        <div className="font-mono-tabular text-slate-300">
+                          {d.followersCount.toLocaleString('pt-PT')} seguidores ·{' '}
+                          {(d.followingCount ?? 0).toLocaleString('pt-PT')} a seguir ·{' '}
+                          {d.postsCount ?? 0} posts
+                        </div>
+                      )}
+                      {d.biography && (
+                        <p className="text-slate-400 line-clamp-1 italic">
+                          "{d.biography}"
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {topThought && (
+                    <div className="pt-2 border-t border-white/[0.05] space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-400">Pensamento:</span>
+                        <span className="font-mono-tabular font-bold text-amber-400">
+                          {topThought.probabilityPct}%
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-200 font-medium line-clamp-1">
+                        {topThought.label}
+                      </p>
+                    </div>
+                  )}
+
+                  {topPlan && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-400">Plano 30–90d:</span>
+                        <span className="font-mono-tabular font-bold text-indigo-400">
+                          {topPlan.probabilityPct}%
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300 line-clamp-1">
+                        {topPlan.label}
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-2 border-t border-white/[0.05] flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 group-hover:text-amber-300">
+                  <span>
+                    Dominante: {SIGNAL_LABELS_PT[fa.topSignalType]} · Retenção{' '}
+                    {fa.avgWatchCompletionPct}%
+                  </span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Weighted Signal Matrix + Hourly Activity Heatmap */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+        <section className="xl:col-span-7 bg-[#0E121A] border border-white/[0.08] rounded-xl p-5 overflow-x-auto">
+          <div className="pb-3 mb-3 border-b border-white/[0.07]">
+            <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-slate-400">
+              PONDERAÇÃO DETERMINÍSTICA DE SINAIS
+            </div>
+            <h3 className="text-base font-bold text-slate-100">
+              Matriz de Pesos Comportamentais por Categoria
+            </h3>
+          </div>
+
+          <table className="w-full text-left border-collapse min-w-[540px]">
+            <thead>
+              <tr className="border-b border-white/[0.08] text-[11px] font-mono-tabular uppercase text-slate-400">
+                <th className="py-2.5 pr-3">Domínio</th>
+                <th className="py-2.5 px-2 text-right text-amber-400">Repost (4.2x)</th>
+                <th className="py-2.5 px-2 text-right">DM (3.8x)</th>
+                <th className="py-2.5 px-2 text-right text-indigo-300">Coment. (2.9x)</th>
+                <th className="py-2.5 px-2 text-right">Gosto (1.0x)</th>
+                <th className="py-2.5 pl-3 text-right">Prob.</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/[0.05] text-xs">
+              {analytics.signalMatrix.map((row) => (
+                <tr key={row.category} className="hover:bg-white/[0.02]">
+                  <td className="py-2.5 pr-3 font-medium text-slate-200">
+                    {row.category}
+                  </td>
+                  <td className="py-2.5 px-2 text-right font-mono-tabular text-amber-300 font-semibold">
+                    {row.repost}
+                  </td>
+                  <td className="py-2.5 px-2 text-right font-mono-tabular text-slate-300">
+                    {row.dm_share}
+                  </td>
+                  <td className="py-2.5 px-2 text-right font-mono-tabular text-indigo-300 font-semibold">
+                    {row.comment}
+                  </td>
+                  <td className="py-2.5 px-2 text-right font-mono-tabular text-slate-400">
+                    {row.like}
+                  </td>
+                  <td className="py-2.5 pl-3 text-right font-mono-tabular font-bold text-slate-100">
+                    {row.probabilityPct}%
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+
+        <section className="xl:col-span-5 bg-[#0E121A] border border-white/[0.08] rounded-xl p-5">
+          <div className="pb-3 mb-3 border-b border-white/[0.07]">
+            <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-slate-400">
+              RITMO CIRCADIANO DE INTERAÇÃO
+            </div>
+            <h3 className="text-base font-bold text-slate-100">
+              Mapa de Calor Horário (Reels &amp; Posts)
+            </h3>
+          </div>
+
+          <ActivityHeatmap cells={analytics.hourlyHeatmap} />
+        </section>
+      </div>
     </div>
   );
-}
+};

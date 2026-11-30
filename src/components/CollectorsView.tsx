@@ -1,984 +1,647 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import React, { useState } from 'react';
 import {
   Check,
   Code2,
   Copy,
   Database,
-  Heart,
-  KeyRound,
-  MessageSquare,
+  Loader2,
   Play,
   Plus,
   RefreshCw,
-  Repeat2,
-  ShieldCheck,
+  ShieldAlert,
   Terminal,
   Trash2,
-  Users,
+  UserSearch,
 } from 'lucide-react';
 import type {
   CollectorIngestionStatus,
   FriendProfile,
   ReelInteraction,
   TargetFriendConfig,
-} from '../types/analytics';
-import {
-  convertNormalizedEventsToInteractions,
-  normalizeInstagramPayload,
-  type CollectorSource,
-  type NormalizedInstagramEvent,
-} from '../utils/instagramNormalizer';
+} from '../types/analytics.ts';
 
 interface CollectorsViewProps {
-  friends: FriendProfile[];
-  interactions: ReelInteraction[];
-  onIngestNormalizedData: (
-    newInteractions: ReelInteraction[],
-    discoveredFriends: FriendProfile[]
-  ) => void;
+  status: CollectorIngestionStatus | null;
+  onRefreshStatus: () => Promise<void>;
+  onSaveTargets: (targets: TargetFriendConfig[]) => Promise<void>;
+  onIngestPayload: (
+    rawJson: string,
+    source: 'extension' | 'playwright' | 'account_scraper'
+  ) => Promise<{
+    ok: boolean;
+    extractedCount: number;
+    storiesDiscardedCount: number;
+    duplicatesSkippedCount: number;
+    interactions: ReelInteraction[];
+    friendsDiscovered: FriendProfile[];
+    error?: string;
+  }>;
+  onScrapeAccountOnDemand?: (username: string) => Promise<void>;
+  scrapingUsername?: string | null;
+  scraperFeedback?: string | null;
 }
 
-const SAMPLE_DEVTOOLS_GRAPHQL_PAYLOAD = {
-  url: 'https://www.instagram.com/graphql/query',
-  operationName: 'PolarisClipsTabDesktopQuery',
-  source: 'extension',
-  reels_tray: [
+/**
+ * Payload minucioso no formato exato do `data-scrape/instagram-account-scraper` + `/api/v1/users/web_profile_info/`,
+ * contendo Dossier de Perfil Completo (biografia, seguidores, categoria profissional, links),
+ * Reels/Posts com playCount, likesCount, commentsCount, geolocalização, menções, hashtags,
+ * além de um objeto `reels_tray` para comprovar a filtragem e exclusão estrita de Stories.
+ */
+const ACCOUNT_SCRAPER_SAMPLE_PAYLOAD = JSON.stringify(
+  [
     {
-      id: 'story_ignored_991',
-      reel_type: 'story_reel',
-      product_type: 'story',
-      expiring_at: 1899999999,
-      user: { username: 'ines.martins' },
-    },
-  ],
-  data: {
-    xdt_api__v1__clips__home__connection_v2: {
-      edges: [
+      id: '482910384',
+      username: 'ines.martins.arq',
+      fullName: 'Inês Martins · Arquitetura & Design',
+      biography:
+        'Arquitetura sustentável, reabilitação urbana & viagens de estudo ✈️ Lisboa ↔ Quioto · Founder @atelier.inesmartins #arquitetura #japao',
+      externalUrl: 'https://atelier-inesmartins.pt',
+      followersCount: 14820,
+      followsCount: 642,
+      postsCount: 184,
+      isVerified: true,
+      isPrivate: false,
+      isBusinessAccount: true,
+      businessCategoryName: 'Architectural Designer',
+      reels_tray: [
         {
-          node: {
-            media: {
-              pk: '3510987654321',
-              code: 'C_REPOST_IMOBILIARIO_27',
-              media_type: 2,
-              product_type: 'clips',
-              taken_at: Math.floor(Date.now() / 1000) - 1800,
-              caption: {
-                text: 'Guia definitivo para negociar spread de crédito habitação e comprar T2 em Lisboa em 2027 #imobiliario #creditohabitacao #financas #lisboa',
-              },
-              user: {
-                pk: '44001',
-                username: 'financas.portugal',
-                full_name: 'Finanças & Imóveis PT',
-              },
-              clips_metadata: {
-                music_info: {
-                  music_asset_info: {
-                    title: 'Focus Instrumental',
-                    display_artist: 'Ambient Lab',
-                  },
-                },
-              },
-              repost_context: {
-                is_repost: true,
-                repost_note: 'Meta para o próximo trimestre!',
-                reposted_by: {
-                  pk: '101',
-                  username: 'ines.martins',
-                  full_name: 'Inês Martins',
-                },
-              },
-              facepile_top_likers: [
-                {
-                  pk: '102',
-                  username: 'tiago.ferreira',
-                  full_name: 'Tiago Ferreira',
-                },
-              ],
-              preview_comments: [
-                {
-                  pk: '98001',
-                  text: 'Já pedi simulação em dois bancos esta semana, as taxas mistas estão muito competitivas.',
-                  created_at: Math.floor(Date.now() / 1000) - 1200,
-                  user: {
-                    pk: '101',
-                    username: 'ines.martins',
-                    full_name: 'Inês Martins',
-                  },
-                },
-              ],
+          id: 'story_blocked_991',
+          product_type: 'story',
+          expiring_at: 1796000000,
+        },
+      ],
+      latestPosts: [
+        {
+          id: '351928374610',
+          shortCode: 'DC9xKyotoArq',
+          type: 'Video',
+          productType: 'clips',
+          caption:
+            'A preparar a mudança temporária para Quioto no próximo trimestre para estudar carpintaria tradicional japonesa e arquitetura minimalista em madeira com @kenengo_studio #japao #quioto #arquitetura #mudanca',
+          timestamp: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
+          likesCount: 1840,
+          commentsCount: 94,
+          videoPlayCount: 28450,
+          videoDuration: 42,
+          locationName: 'Kyoto, Japan',
+          audioTitle: 'Ryuichi Sakamoto — Merry Christmas Mr. Lawrence',
+          ownerUsername: 'ines.martins.arq',
+          mentions: ['@kenengo_studio', '@tiago.ferreira.dev'],
+          hashtags: ['#japao', '#quioto', '#arquitetura', '#mudanca'],
+          isRepost: true,
+          latestComments: [
+            {
+              id: 'c_901',
+              text: 'Vou reservar o voo para irmos ver os ateliers em outubro! @ines.martins.arq',
+              timestamp: new Date(Date.now() - 90 * 60 * 1000).toISOString(),
+              ownerUsername: 'tiago.ferreira.dev',
+              ownerFullName: 'Tiago Ferreira',
+              likesCount: 19,
             },
-          },
+          ],
         },
         {
-          node: {
-            media: {
-              pk: '3510987654999',
-              code: 'C_SAAS_AGENTS_AI',
-              media_type: 2,
-              product_type: 'clips',
-              taken_at: Math.floor(Date.now() / 1000) - 3600,
-              caption: {
-                text: 'Arquitetura prática para lançar um Micro-SaaS B2B com agentes autónomos e Stripe #saas #empreendedorismo #ia #startup',
-              },
-              user: {
-                pk: '44002',
-                username: 'indie.founders.pt',
-                full_name: 'Indie Founders Portugal',
-              },
-              clips_metadata: {
-                original_sound_info: {
-                  original_audio_title: 'Áudio original — indie.founders.pt',
-                },
-              },
-              repost_context: {
-                is_repost: true,
-                reposted_by: {
-                  pk: '102',
-                  username: 'tiago.ferreira',
-                  full_name: 'Tiago Ferreira',
-                },
-              },
-              preview_comments: [
-                {
-                  pk: '98002',
-                  text: 'A finalizar o MVP este fim de semana para abrir beta privada.',
-                  created_at: Math.floor(Date.now() / 1000) - 2400,
-                  user: {
-                    pk: '102',
-                    username: 'tiago.ferreira',
-                    full_name: 'Tiago Ferreira',
-                  },
-                },
-              ],
+          id: '351928374999',
+          shortCode: 'DC8xLisboaLoft',
+          type: 'Sidecar',
+          productType: 'carousel_container',
+          caption:
+            'Simulação de crédito habitação e remodelação integral de loft T2 em Alcântara. A avaliar propostas de empreiteiros para fechar obra em 60 dias. #imobiliario #remodelacao #lisboa #investimento',
+          timestamp: new Date(Date.now() - 18 * 3600 * 1000).toISOString(),
+          likesCount: 920,
+          commentsCount: 41,
+          locationName: 'Alcântara, Lisboa',
+          ownerUsername: 'ines.martins.arq',
+          childPosts: [{ id: '1' }, { id: '2' }, { id: '3' }, { id: '4' }],
+          latestLikers: [
+            {
+              username: 'diogo.costa.fin',
+              full_name: 'Diogo Costa · Wealth & Real Estate',
             },
-          },
+          ],
         },
       ],
     },
-  },
-};
+    {
+      id: '591029381',
+      username: 'tiago.ferreira.dev',
+      fullName: 'Tiago Ferreira · AI & Systems',
+      biography:
+        'Staff AI Engineer · A construir agentes autónomos B2B & infraestrutura distribuída ⚡ Maratonista sub-3h 🏃‍♂️ #ai #saas #hyrox',
+      externalUrl: 'https://github.com/tiagoferreira',
+      followersCount: 9340,
+      followsCount: 410,
+      postsCount: 96,
+      isVerified: false,
+      isBusinessAccount: true,
+      businessCategoryName: 'Science, Technology & Engineering',
+      latestPosts: [
+        {
+          id: '351999111222',
+          shortCode: 'DC9xAgentStack',
+          type: 'Video',
+          productType: 'clips',
+          caption:
+            'A testar a nova arquitetura do nosso micro-SaaS de automação com agentes LLM em produção. Lançamento da beta fechada para primeiros clientes B2B no próximo mês! @diogo.costa.fin #ai #saas #startup #founder',
+          timestamp: new Date(Date.now() - 5 * 3600 * 1000).toISOString(),
+          likesCount: 1120,
+          commentsCount: 68,
+          videoPlayCount: 19300,
+          videoDuration: 55,
+          locationName: 'Hub Criativo do Beato, Lisboa',
+          audioTitle: 'Original Audio — tiago.ferreira.dev',
+          ownerUsername: 'tiago.ferreira.dev',
+          isRepost: true,
+          latestComments: [
+            {
+              id: 'c_905',
+              text: 'Conta comigo para estruturar a ronda pre-seed e o modelo financeiro!',
+              timestamp: new Date(Date.now() - 4 * 3600 * 1000).toISOString(),
+              ownerUsername: 'diogo.costa.fin',
+              ownerFullName: 'Diogo Costa · Wealth & Real Estate',
+              likesCount: 14,
+            },
+          ],
+        },
+      ],
+    },
+  ],
+  null,
+  2
+);
 
-export function CollectorsView({
-  friends,
-  interactions,
-  onIngestNormalizedData,
-}: CollectorsViewProps) {
-  const [status, setStatus] = useState<CollectorIngestionStatus | null>(null);
-  const [targets, setTargets] = useState<TargetFriendConfig[]>([]);
-  const [isLoadingStatus, setIsLoadingStatus] = useState(false);
-  const [copiedToken, setCopiedToken] = useState(false);
-
-  // New Target Friend form state
+export const CollectorsView: React.FC<CollectorsViewProps> = ({
+  status,
+  onRefreshStatus,
+  onSaveTargets,
+  onIngestPayload,
+  onScrapeAccountOnDemand,
+  scrapingUsername,
+  scraperFeedback,
+}) => {
   const [newUsername, setNewUsername] = useState('');
   const [newDisplayName, setNewDisplayName] = useState('');
-  const [newPriority, setNewPriority] = useState<'high' | 'normal'>('high');
-  const [targetError, setTargetError] = useState<string | null>(null);
-  const [targetSuccess, setTargetSuccess] = useState<string | null>(null);
+  const [scrapeHandleInput, setScrapeHandleInput] = useState('');
+  const [rawJsonInput, setRawJsonInput] = useState(ACCOUNT_SCRAPER_SAMPLE_PAYLOAD);
+  const [selectedSource, setSelectedSource] = useState<
+    'account_scraper' | 'extension' | 'playwright'
+  >('account_scraper');
+  const [isIngesting, setIsIngesting] = useState(false);
+  const [ingestFeedback, setIngestFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [copiedToken, setCopiedToken] = useState(false);
 
-  // DevTools JSON Parser Debug Sandbox state
-  const [debugJsonInput, setDebugJsonInput] = useState('');
-  const [debugSource, setDebugSource] = useState<CollectorSource>('extension');
-  const [debugEvents, setDebugEvents] = useState<NormalizedInstagramEvent[]>([]);
-  const [debugStoriesDiscarded, setDebugStoriesDiscarded] = useState(0);
-  const [debugDuplicatesSkipped, setDebugDuplicatesSkipped] = useState(0);
-  const [debugError, setDebugError] = useState<string | null>(null);
-  const [debugSuccess, setDebugSuccess] = useState<string | null>(null);
-  const [isTestingIngest, setIsTestingIngest] = useState(false);
-
-  const fetchCollectorStatus = useCallback(async () => {
-    setIsLoadingStatus(true);
-    try {
-      const resp = await fetch('/api/ingest/status');
-      if (!resp.ok) return;
-      const data = (await resp.json()) as CollectorIngestionStatus & {
-        recentEvents?: NormalizedInstagramEvent[];
-        interactions?: ReelInteraction[];
-        friendsDiscovered?: FriendProfile[];
-      };
-      setStatus({
-        localToken: data.localToken,
-        lastSyncAt: data.lastSyncAt,
-        lastSource: data.lastSource,
-        counts: data.counts,
-        targets: data.targets ?? [],
-      });
-      setTargets(data.targets ?? []);
-      if (Array.isArray(data.recentEvents) && data.recentEvents.length > 0 && debugEvents.length === 0) {
-        setDebugEvents(data.recentEvents.slice(0, 15));
-      }
-      if (
-        (Array.isArray(data.interactions) && data.interactions.length > 0) ||
-        (Array.isArray(data.friendsDiscovered) && data.friendsDiscovered.length > 0)
-      ) {
-        onIngestNormalizedData(data.interactions ?? [], data.friendsDiscovered ?? []);
-      }
-    } catch {
-      // Ignore network errors
-    } finally {
-      setIsLoadingStatus(false);
-    }
-  }, [debugEvents.length, onIngestNormalizedData]);
-
-  useEffect(() => {
-    void fetchCollectorStatus();
-  }, [fetchCollectorStatus]);
-
-  // Compute combined counters from both backend collector store and active frontend interactions
-  const repostCount = Math.max(
-    status?.counts.repost ?? 0,
-    interactions.filter((i) => i.interactionType === 'repost').length
-  );
-  const commentCount = Math.max(
-    status?.counts.comment ?? 0,
-    interactions.filter((i) => i.interactionType === 'comment').length
-  );
-  const likeCount = Math.max(
-    status?.counts.like ?? 0,
-    interactions.filter((i) => i.interactionType === 'like').length
-  );
-  const storiesDiscardedCount =
-    (status?.counts.storiesDiscarded ?? 0) + debugStoriesDiscarded;
+  const targets = status?.targets ?? [];
 
   const handleCopyToken = async () => {
     if (!status?.localToken) return;
     try {
       await navigator.clipboard.writeText(status.localToken);
       setCopiedToken(true);
-      setTimeout(() => setCopiedToken(false), 2500);
+      setTimeout(() => setCopiedToken(false), 2000);
     } catch {
-      // Ignore clipboard failure
+      // Ignore
     }
   };
 
-  const saveTargetsList = async (nextTargets: TargetFriendConfig[]) => {
-    setTargets(nextTargets);
-    try {
-      const resp = await fetch('/api/config/targets', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: JSON.stringify({ targets: nextTargets }),
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as { targets?: TargetFriendConfig[] };
-        if (Array.isArray(data.targets)) {
-          setTargets(data.targets);
-        }
-      }
-    } catch {
-      // Keep optimistic update
-    }
-  };
-
-  const handleAddTargetFriend = async (e: FormEvent) => {
+  const handleAddTarget = async (e: React.FormEvent) => {
     e.preventDefault();
-    setTargetError(null);
-    setTargetSuccess(null);
+    const clean = newUsername.trim().replace(/^@+/, '').toLowerCase();
+    if (!clean) return;
+    if (targets.some((t) => t.username === clean)) return;
 
-    const cleanedUsername = newUsername.trim().replace(/^@+/, '').toLowerCase();
-    if (!cleanedUsername || !/^[a-z0-9._]{2,30}$/i.test(cleanedUsername)) {
-      setTargetError('Indique um @username válido do Instagram (apenas letras, números, "." ou "_").');
-      return;
-    }
-    if (targets.some((t) => t.username.toLowerCase() === cleanedUsername)) {
-      setTargetError(`O perfil @${cleanedUsername} já está na lista de monitorização.`);
-      return;
-    }
-
-    const added: TargetFriendConfig = {
-      username: cleanedUsername,
-      displayName: newDisplayName.trim() || cleanedUsername,
-      priority: newPriority,
-      enabled: true,
-      addedAt: new Date().toISOString(),
-    };
-
-    const next = [...targets, added];
-    await saveTargetsList(next);
+    const updated: TargetFriendConfig[] = [
+      ...targets,
+      {
+        username: clean,
+        displayName: newDisplayName.trim() || clean,
+        priority: 'high',
+        enabled: true,
+        addedAt: new Date().toISOString(),
+      },
+    ];
+    await onSaveTargets(updated);
     setNewUsername('');
     setNewDisplayName('');
-    setTargetSuccess(
-      `@${cleanedUsername} adicionado aos alvos sincronizados em GET /api/config/targets.`
-    );
   };
 
-  const handleToggleTarget = async (username: string) => {
-    const next = targets.map((t) =>
-      t.username === username ? { ...t, enabled: !t.enabled } : t
-    );
-    await saveTargetsList(next);
+  const handleRemoveTarget = async (username: string) => {
+    const updated = targets.filter((t) => t.username !== username);
+    await onSaveTargets(updated);
   };
 
-  const handleDeleteTarget = async (username: string) => {
-    const next = targets.filter((t) => t.username !== username);
-    await saveTargetsList(next);
-  };
-
-  const handleSyncExistingFriendsToTargets = async () => {
-    const existingSet = new Set(targets.map((t) => t.username.toLowerCase()));
-    const merged = [...targets];
-    for (const f of friends) {
-      const uname = f.handle.replace(/^@+/, '').toLowerCase();
-      if (uname && !existingSet.has(uname)) {
-        existingSet.add(uname);
-        merged.push({
-          username: uname,
-          displayName: f.name,
-          priority: 'high',
-          enabled: true,
-          addedAt: new Date().toISOString(),
+  const handleRunNormalizer = async () => {
+    if (!rawJsonInput.trim()) return;
+    setIsIngesting(true);
+    setIngestFeedback(null);
+    try {
+      const res = await onIngestPayload(rawJsonInput, selectedSource);
+      if (res.ok) {
+        setIngestFeedback({
+          type: 'success',
+          text: `Extração minuciosa concluída: ${res.friendsDiscovered.length} dossiers de conta atualizados · ${res.extractedCount} novos eventos (Reposts/Comentários/Gostos) · ${res.storiesDiscardedCount} Stories bloqueados e descartados.`,
+        });
+      } else {
+        setIngestFeedback({
+          type: 'error',
+          text: res.error || 'Falha ao normalizar payload JSON.',
         });
       }
-    }
-    await saveTargetsList(merged);
-    setTargetSuccess(`${merged.length} amigos sincronizados com GET /api/config/targets.`);
-  };
-
-  const handleLoadSamplePayload = () => {
-    setDebugError(null);
-    setDebugSuccess(null);
-    setDebugJsonInput(JSON.stringify(SAMPLE_DEVTOOLS_GRAPHQL_PAYLOAD, null, 2));
-  };
-
-  const handleTestAndIngestJson = async () => {
-    setDebugError(null);
-    setDebugSuccess(null);
-
-    const trimmed = debugJsonInput.trim();
-    if (!trimmed) {
-      setDebugError(
-        'Cole um payload JSON capturado no DevTools (/graphql/query ou /api/v1/) ou carregue o exemplo realista.'
-      );
-      return;
-    }
-
-    let parsedObj: unknown;
-    try {
-      parsedObj = JSON.parse(trimmed);
-    } catch {
-      setDebugError('JSON mal formatado. Verifique se copiou a resposta completa do DevTools.');
-      return;
-    }
-
-    setIsTestingIngest(true);
-    try {
-      // 1. Testar localmente com instagramNormalizer para feedback imediato
-      const localNorm = normalizeInstagramPayload(parsedObj, { source: debugSource });
-      setDebugStoriesDiscarded(localNorm.storiesDiscardedCount);
-      setDebugDuplicatesSkipped(localNorm.duplicatesSkippedCount);
-
-      // 2. Enviar também para POST /api/ingest/instagram com o token local
-      const resp = await fetch('/api/ingest/instagram', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          ...(status?.localToken ? { 'X-Ingest-Token': status.localToken } : {}),
-        },
-        body: JSON.stringify({
-          source: debugSource,
-          payload: parsedObj,
-        }),
-      });
-
-      if (resp.ok) {
-        const serverData = (await resp.json()) as {
-          extractedCount: number;
-          storiesDiscardedCount: number;
-          duplicatesSkippedCount: number;
-          events: NormalizedInstagramEvent[];
-          interactions: ReelInteraction[];
-          friendsDiscovered: FriendProfile[];
-          counts: CollectorIngestionStatus['counts'];
-          lastSyncAt: string;
-          lastSource: CollectorSource;
-        };
-
-        const displayEvents =
-          serverData.events.length > 0 ? serverData.events : localNorm.events;
-        const displayInteractions =
-          serverData.interactions.length > 0
-            ? serverData.interactions
-            : convertNormalizedEventsToInteractions(localNorm.events);
-        const displayFriends =
-          serverData.friendsDiscovered.length > 0
-            ? serverData.friendsDiscovered
-            : localNorm.friendsDiscovered;
-
-        setDebugEvents(displayEvents);
-        onIngestNormalizedData(displayInteractions, displayFriends);
-        await fetchCollectorStatus();
-
-        if (displayEvents.length === 0 && localNorm.storiesDiscardedCount > 0) {
-          setDebugSuccess(
-            `Filtro estrito validado: ${localNorm.storiesDiscardedCount} objeto(s) de Stories foram descartados e 0 Stories foram armazenados.`
-          );
-        } else if (displayEvents.length === 0) {
-          setDebugError(
-            'Nenhum evento de Repost, Comentário ou Gosto encontrado neste JSON.'
-          );
-        } else {
-          setDebugSuccess(
-            `Extraídos ${displayEvents.length} eventos estruturados (${
-              displayEvents.filter((e) => e.interactionType === 'repost').length
-            } Reposts, ${
-              displayEvents.filter((e) => e.interactionType === 'comment').length
-            } Comentários, ${
-              displayEvents.filter((e) => e.interactionType === 'like').length
-            } Gostos)${
-              localNorm.storiesDiscardedCount > 0
-                ? ` · ${localNorm.storiesDiscardedCount} Story(ies) descartado(s)`
-                : ''
-            }. Motor probabilístico atualizado!`
-          );
-        }
-      } else {
-        // Fallback local se o servidor devolver erro
-        const localInteractions = convertNormalizedEventsToInteractions(localNorm.events);
-        setDebugEvents(localNorm.events);
-        if (localInteractions.length > 0) {
-          onIngestNormalizedData(localInteractions, localNorm.friendsDiscovered);
-          setDebugSuccess(
-            `Normalizados ${localNorm.events.length} eventos localmente e enviados para o motor de previsão.`
-          );
-        } else {
-          setDebugError('Não foi possível extrair eventos válidos do JSON fornecido.');
-        }
-      }
-    } catch {
-      const localNorm = normalizeInstagramPayload(parsedObj, { source: debugSource });
-      const localInteractions = convertNormalizedEventsToInteractions(localNorm.events);
-      setDebugEvents(localNorm.events);
-      if (localInteractions.length > 0) {
-        onIngestNormalizedData(localInteractions, localNorm.friendsDiscovered);
-        setDebugSuccess(`Normalizados ${localNorm.events.length} eventos localmente.`);
-      }
     } finally {
-      setIsTestingIngest(false);
+      setIsIngesting(false);
     }
+  };
+
+  const handleLiveAccountScrape = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = scrapeHandleInput.trim().replace(/^@+/, '');
+    if (!clean || !onScrapeAccountOnDemand) return;
+    await onScrapeAccountOnDemand(clean);
   };
 
   return (
-    <div className="flex flex-col gap-6 animate-view-enter">
-      {/* Top Status & Counters Strip (Reposts, Comentários, Gostos — ZERO Stories) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-medium text-slate-500">Republicações (Reposts)</p>
-            <span className="p-1.5 rounded-lg bg-indigo-50 text-indigo-600">
-              <Repeat2 className="w-4 h-4" aria-hidden="true" />
-            </span>
-          </div>
-          <p
-            data-testid="counter-reposts"
-            className="text-2xl font-semibold text-indigo-600 font-mono tabular-nums mt-2"
-          >
-            {repostCount}
-          </p>
-          <p className="text-xs text-slate-500 mt-1">
-            Sinal determinístico forte (peso 4.2×)
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-medium text-slate-500">Comentários em Reels/Posts</p>
-            <span className="p-1.5 rounded-lg bg-teal-50 text-teal-700">
-              <MessageSquare className="w-4 h-4" aria-hidden="true" />
-            </span>
-          </div>
-          <p
-            data-testid="counter-comments"
-            className="text-2xl font-semibold text-teal-700 font-mono tabular-nums mt-2"
-          >
-            {commentCount}
-          </p>
-          <p className="text-xs text-slate-500 mt-1">
-            Sinal verbal determinístico (peso 2.9×)
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-medium text-slate-500">Gostos em Reels/Posts</p>
-            <span className="p-1.5 rounded-lg bg-amber-50 text-amber-700">
-              <Heart className="w-4 h-4" aria-hidden="true" />
-            </span>
-          </div>
-          <p
-            data-testid="counter-likes"
-            className="text-2xl font-semibold text-slate-900 font-mono tabular-nums mt-2"
-          >
-            {likeCount}
-          </p>
-          <p className="text-xs text-slate-500 mt-1">
-            Sinal complementar social (peso 1.0×)
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-medium text-slate-500">Estado da Última Recolha</p>
-            <span className="p-1.5 rounded-lg bg-slate-100 text-slate-700">
-              <ShieldCheck className="w-4 h-4 text-teal-600" aria-hidden="true" />
-            </span>
-          </div>
-          <p className="text-sm font-semibold text-slate-900 mt-2 truncate">
-            {status?.lastSyncAt
-              ? `Sincronizado às ${new Date(status.lastSyncAt).toLocaleTimeString('pt-PT')}`
-              : 'Pronto para receber eventos'}
-          </p>
-          <p className="text-xs text-slate-500 mt-1">
-            Fonte:{' '}
-            <span className="font-mono font-medium text-slate-700">
-              {status?.lastSource === 'playwright'
-                ? 'Playwright Worker'
-                : status?.lastSource === 'extension'
-                  ? 'Chrome Extension MV3'
-                  : 'Local / Aguardando'}
-            </span>
-            {storiesDiscardedCount > 0 ? ` · ${storiesDiscardedCount} filtrados` : ''}
-          </p>
-        </div>
-      </div>
-
-      {/* Token Authentication & Endpoint Configuration Card */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col gap-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+    <div className="space-y-6">
+      {/* Architecture Header & Telemetry Status */}
+      <section className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-6 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-              <KeyRound className="w-4 h-4 text-indigo-600" aria-hidden="true" />
-              Endpoint Local de Ingestão & Token de Autenticação dos Coletores
+            <div className="text-[10px] font-mono-tabular uppercase tracking-[0.18em] text-amber-400">
+               ARQUITETURA DE RECOLHA HÍBRIDA · DATA-SCRAPE / INSTAGRAM-ACCOUNT-SCRAPER
+            </div>
+            <h2 className="text-xl font-bold text-slate-50 tracking-tight">
+              Scraper Minucioso de Contas, Extensão Passiva MV3 &amp; Worker Playwright
             </h2>
-            <p className="text-xs text-slate-500 mt-1">
-              Configure este URL e token na Extensão Chrome (
-              <code className="font-mono">/collectors/chrome-extension/</code>) e no Worker
-              Autónomo Playwright (<code className="font-mono">/collectors/playwright-worker/</code>
-              ).
+            <p className="text-xs text-slate-400 mt-1 max-w-3xl">
+              Extração estruturada em 4 camadas (Dossier de Perfil, Publicações/Carrosséis,
+              Reels/Áudio/Plays e Árvores de Comentários/Likers) com bloqueio determinístico
+              de Stories (<span className="font-mono-tabular text-slate-300">reels_tray</span>,{' '}
+              <span className="font-mono-tabular text-slate-300">reels_media</span>,{' '}
+              <span className="font-mono-tabular text-slate-300">story</span>).
             </p>
           </div>
+
           <button
             type="button"
-            onClick={() => void fetchCollectorStatus()}
-            disabled={isLoadingStatus}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-50 transition-fast"
+            onClick={onRefreshStatus}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-white/[0.04] hover:bg-white/[0.08] text-slate-200 border border-white/[0.1] transition-colors cursor-pointer self-start lg:self-center whitespace-nowrap shrink-0"
           >
-            <RefreshCw
-              className={`w-3.5 h-3.5 ${isLoadingStatus ? 'animate-spin' : ''}`}
-              aria-hidden="true"
-            />
-            Atualizar Estado
+            <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
+            Atualizar Telemetria
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
-          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-col gap-1">
-            <span className="text-[11px] font-medium text-slate-500">
-              Endpoint de Ingestão (POST)
-            </span>
-            <code className="text-xs font-mono font-semibold text-slate-900 select-all">
-              POST /api/ingest/instagram
-            </code>
-            <span className="text-[11px] text-slate-500 mt-0.5">
-              Aceita payloads brutos de <code className="font-mono">/graphql/query</code> e{' '}
-              <code className="font-mono">/api/v1/</code>
-            </span>
+        {/* Telemetry Counters Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-3 border-t border-white/[0.07]">
+          <div className="bg-[#111622] border border-white/[0.06] rounded-lg p-3">
+            <div className="text-[10px] font-mono-tabular uppercase text-slate-400">
+              Total Eventos
+            </div>
+            <div className="text-lg font-bold font-mono-tabular text-slate-100 mt-0.5">
+              {status?.counts.total ?? 0}
+            </div>
           </div>
 
-          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-col gap-1">
-            <span className="text-[11px] font-medium text-slate-500">
-              Endpoint de Alvos Monitorizados (GET)
-            </span>
-            <code className="text-xs font-mono font-semibold text-slate-900 select-all">
-              GET /api/config/targets
-            </code>
-            <span className="text-[11px] text-slate-500 mt-0.5">
-              Sincroniza a lista de amigos prioritários com os coletores
-            </span>
+          <div className="bg-[#111622] border border-white/[0.06] rounded-lg p-3">
+            <div className="text-[10px] font-mono-tabular uppercase text-amber-400">
+              Reposts (4.2x)
+            </div>
+            <div className="text-lg font-bold font-mono-tabular text-amber-400 mt-0.5">
+              {status?.counts.repost ?? 0}
+            </div>
           </div>
 
-          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-col justify-between gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium text-slate-500">
-                Token Local (<code className="font-mono">X-Ingest-Token</code>)
+          <div className="bg-[#111622] border border-white/[0.06] rounded-lg p-3">
+            <div className="text-[10px] font-mono-tabular uppercase text-indigo-300">
+              Comentários (2.9x)
+            </div>
+            <div className="text-lg font-bold font-mono-tabular text-indigo-400 mt-0.5">
+              {status?.counts.comment ?? 0}
+            </div>
+          </div>
+
+          <div className="bg-[#111622] border border-white/[0.06] rounded-lg p-3">
+            <div className="text-[10px] font-mono-tabular uppercase text-slate-400">
+              Gostos (1.0x)
+            </div>
+            <div className="text-lg font-bold font-mono-tabular text-slate-200 mt-0.5">
+              {status?.counts.like ?? 0}
+            </div>
+          </div>
+
+          <div className="bg-[#111622] border border-emerald-500/20 rounded-lg p-3">
+            <div className="text-[10px] font-mono-tabular uppercase text-emerald-400">
+              Stories Descartados
+            </div>
+            <div className="text-lg font-bold font-mono-tabular text-emerald-400 mt-0.5">
+              {status?.counts.storiesDiscarded ?? 0}
+            </div>
+          </div>
+
+          <div className="bg-[#111622] border border-white/[0.06] rounded-lg p-3">
+            <div className="text-[10px] font-mono-tabular uppercase text-slate-400">
+              Deduplicados
+            </div>
+            <div className="text-lg font-bold font-mono-tabular text-slate-400 mt-0.5">
+              {status?.counts.duplicatesSkipped ?? 0}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Live On-Demand Account Scraper Panel + Target Roster */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* On-Demand Account Scraper (`POST /api/scraper/account`) */}
+        <section className="lg:col-span-6 bg-[#0E121A] border border-white/[0.08] rounded-xl p-5 space-y-4">
+          <div className="border-b border-white/[0.07] pb-3">
+            <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-amber-400">
+              INSPEÇÃO DIRETA DE PERFIL (WEB_PROFILE_INFO + USER FEED)
+            </div>
+            <h3 className="text-base font-bold text-slate-100">
+              Scraper Minucioso de Conta por @Username
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Extrai biografia, seguidores, categoria profissional, links externos, últimos
+              Reels, contagens de plays/likes/comentários, geolocalizações e menções.
+            </p>
+          </div>
+
+          <form onSubmit={handleLiveAccountScrape} className="flex items-center gap-2.5">
+            <div className="relative flex-1">
+              <UserSearch className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={scrapeHandleInput}
+                onChange={(e) => setScrapeHandleInput(e.target.value)}
+                placeholder="Ex.: @ines.martins.arq ou tiago.ferreira.dev"
+                className="w-full bg-[#090B10] border border-white/[0.12] rounded-lg pl-9 pr-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500/60"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={Boolean(scrapingUsername) || !scrapeHandleInput.trim()}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              {scrapingUsername ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Database className="w-3.5 h-3.5" />
+              )}
+              {scrapingUsername ? 'A Extrair Conta...' : 'Extrair Dossier de Conta'}
+            </button>
+          </form>
+
+          {scraperFeedback && (
+            <div className="p-3 rounded-lg bg-[#111622] border border-amber-500/30 text-xs text-slate-200 leading-relaxed">
+              {scraperFeedback}
+            </div>
+          )}
+
+          {/* Local Ingest Token */}
+          <div className="pt-3 border-t border-white/[0.07] space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-400 font-mono-tabular uppercase text-[10px]">
+                Token Local de Ingestão (X-Ingest-Token)
               </span>
+              <span className="text-[11px] font-mono-tabular text-slate-500">
+                POST /api/ingest/instagram
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <code className="flex-1 bg-[#090B10] border border-white/[0.08] rounded-lg px-3 py-2 text-xs font-mono-tabular text-amber-300 truncate">
+                {status?.localToken ?? 'A carregar token...'}
+              </code>
               <button
                 type="button"
                 onClick={handleCopyToken}
-                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-white/[0.04] hover:bg-white/[0.08] text-slate-200 border border-white/[0.1] cursor-pointer whitespace-nowrap shrink-0"
               >
                 {copiedToken ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-teal-600" />
-                    Copiado
-                  </>
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
                 ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    Copiar Token
-                  </>
+                  <Copy className="w-3.5 h-3.5" />
                 )}
+                {copiedToken ? 'Copiado' : 'Copiar'}
               </button>
             </div>
-            <code
-              data-testid="local-ingest-token"
-              className="text-xs font-mono font-semibold text-indigo-950 bg-indigo-50/80 border border-indigo-200 px-2.5 py-1.5 rounded select-all truncate"
+          </div>
+        </section>
+
+        {/* Target Friends Watchlist (`GET/PUT /api/config/targets`) */}
+        <section className="lg:col-span-6 bg-[#0E121A] border border-white/[0.08] rounded-xl p-5 space-y-4">
+          <div className="border-b border-white/[0.07] pb-3">
+            <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-indigo-400">
+              ALVOS DO WORKER AUTÓNOMO PLAYWRIGHT &amp; EXTENSÃO
+            </div>
+            <h3 className="text-base font-bold text-slate-100">
+              Contas Monitorizadas ({targets.length})
+            </h3>
+          </div>
+
+          <form onSubmit={handleAddTarget} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            <input
+              type="text"
+              value={newUsername}
+              onChange={(e) => setNewUsername(e.target.value)}
+              placeholder="@username (ex.: ines.martins.arq)"
+              className="sm:col-span-5 bg-[#090B10] border border-white/[0.12] rounded-lg px-3 py-2 text-xs text-slate-100"
+            />
+            <input
+              type="text"
+              value={newDisplayName}
+              onChange={(e) => setNewDisplayName(e.target.value)}
+              placeholder="Nome (ex.: Inês Martins)"
+              className="sm:col-span-4 bg-[#090B10] border border-white/[0.12] rounded-lg px-3 py-2 text-xs text-slate-100"
+            />
+            <button
+              type="submit"
+              className="sm:col-span-3 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer whitespace-nowrap shrink-0"
             >
-              {status?.localToken ?? 'A carregar token...'}
-            </code>
-          </div>
-        </div>
-      </div>
-
-      {/* Two-Column Grid: Priority Monitored Friends (Left) & Collector Architecture Summary (Right) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Monitored Friends Target List */}
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-                <Users className="w-4 h-4 text-indigo-600" aria-hidden="true" />
-                Amigos Prioritários Monitorizados ({targets.length})
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Lista sincronizada via <code className="font-mono">GET /api/config/targets</code>{' '}
-                para recolha agendada da aba de Reposts e interações
-              </p>
-            </div>
-            {friends.length > 0 && (
-              <button
-                type="button"
-                onClick={() => void handleSyncExistingFriendsToTargets()}
-                className="px-3 py-1.5 text-xs font-medium bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200 transition-fast"
-              >
-                Importar Amigos Atuais ({friends.length})
-              </button>
-            )}
-          </div>
-
-          <form
-            onSubmit={handleAddTargetFriend}
-            className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end pt-1"
-          >
-            <div className="sm:col-span-4 flex flex-col gap-1">
-              <label htmlFor="target-username" className="text-xs font-medium text-slate-700">
-                Username do Amigo
-              </label>
-              <input
-                id="target-username"
-                type="text"
-                value={newUsername}
-                onChange={(e) => setNewUsername(e.target.value)}
-                placeholder="ex.: mariana.silva"
-                className="h-9 px-3 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600"
-              />
-            </div>
-
-            <div className="sm:col-span-4 flex flex-col gap-1">
-              <label htmlFor="target-display-name" className="text-xs font-medium text-slate-700">
-                Nome (opcional)
-              </label>
-              <input
-                id="target-display-name"
-                type="text"
-                value={newDisplayName}
-                onChange={(e) => setNewDisplayName(e.target.value)}
-                placeholder="ex.: Mariana Silva"
-                className="h-9 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600"
-              />
-            </div>
-
-            <div className="sm:col-span-2 flex flex-col gap-1">
-              <label htmlFor="target-priority" className="text-xs font-medium text-slate-700">
-                Prioridade
-              </label>
-              <select
-                id="target-priority"
-                value={newPriority}
-                onChange={(e) => setNewPriority(e.target.value as 'high' | 'normal')}
-                className="h-9 px-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600"
-              >
-                <option value="high">Alta</option>
-                <option value="normal">Normal</option>
-              </select>
-            </div>
-
-            <div className="sm:col-span-2">
-              <button
-                type="submit"
-                className="w-full h-9 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-fast whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                Adicionar
-              </button>
-            </div>
+              <Plus className="w-3.5 h-3.5" />
+              Adicionar Alvo
+            </button>
           </form>
 
-          {targetError && (
-            <p
-              role="alert"
-              className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2"
-            >
-              {targetError}
-            </p>
-          )}
-          {targetSuccess && (
-            <p className="text-xs text-teal-800 bg-teal-50 border border-teal-200 rounded-lg px-3 py-2">
-              {targetSuccess}
-            </p>
-          )}
-
-          <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden max-h-72 overflow-y-auto">
+          <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
             {targets.length === 0 ? (
-              <p className="p-6 text-xs text-slate-500 text-center">
-                Nenhum amigo prioritário configurado ainda. Adicione acima os @usernames que a
-                Extensão Chrome e o Worker Playwright devem monitorizar (10–20 perfis recomendados).
+              <p className="text-xs text-slate-500 py-4 text-center">
+                Nenhuma conta alvo configurada. Adicione @usernames acima ou execute o
+                normalizador abaixo para auto-descobrir perfis.
               </p>
             ) : (
-              targets.map((target) => (
+              targets.map((t) => (
                 <div
-                  key={target.username}
-                  className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-slate-50"
+                  key={t.username}
+                  className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#111622] border border-white/[0.05] text-xs"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <input
-                      type="checkbox"
-                      checked={target.enabled}
-                      onChange={() => void handleToggleTarget(target.username)}
-                      aria-label={`Ativar monitorização de @${target.username}`}
-                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-600"
-                    />
-                    <div className="min-w-0">
-                      <p className="font-semibold text-slate-900 truncate">
-                        {target.displayName || target.username}{' '}
-                        <span className="font-mono font-normal text-slate-500">
-                          @{target.username}
-                        </span>
-                      </p>
-                      <p className="text-[11px] text-slate-400">
-                        Prioridade: {target.priority === 'high' ? 'Alta (1–2x/dia)' : 'Normal'}
-                        {target.lastCheckedAt
-                          ? ` · Última verificação: ${new Date(
-                              target.lastCheckedAt
-                            ).toLocaleTimeString('pt-PT')}`
-                          : ''}
-                      </p>
-                    </div>
+                  <div className="min-w-0">
+                    <span className="font-semibold text-slate-200">
+                      {t.displayName || t.username}
+                    </span>{' '}
+                    <span className="font-mono-tabular text-amber-400">
+                      @{t.username}
+                    </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteTarget(target.username)}
-                    aria-label={`Remover alvo @${target.username}`}
-                    className="p-1.5 text-slate-400 hover:text-rose-600 rounded-md hover:bg-rose-50 transition-fast"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {onScrapeAccountOnDemand && (
+                      <button
+                        type="button"
+                        onClick={() => onScrapeAccountOnDemand(t.username)}
+                        className="text-[11px] font-mono-tabular text-slate-400 hover:text-amber-300 cursor-pointer"
+                      >
+                        Extrair
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveTarget(t.username)}
+                      className="text-slate-500 hover:text-rose-400 cursor-pointer"
+                      title="Remover alvo"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               ))
             )}
           </div>
-        </div>
-
-        {/* Collectors Quick Guide Card */}
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 flex flex-col gap-4">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-              <Terminal className="w-4 h-4 text-indigo-600" aria-hidden="true" />
-              Coletores Automatizados Incluídos
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Documentação completa em <code className="font-mono">/README_COLLECTORS.md</code>
-            </p>
-          </div>
-
-          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-col gap-1.5">
-            <p className="text-xs font-semibold text-slate-900">
-              1. Extensão Chrome MV3 (<code className="font-mono">/collectors/chrome-extension/</code>)
-            </p>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Interceção passiva em <code className="font-mono">world: "MAIN"</code> de{' '}
-              <code className="font-mono">/graphql/query</code> e{' '}
-              <code className="font-mono">/api/v1/</code> + recolha agendada via{' '}
-              <code className="font-mono">chrome.alarms</code> na aba de <strong>Reposts</strong>{' '}
-              dos amigos prioritários.
-            </p>
-          </div>
-
-          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-col gap-1.5">
-            <p className="text-xs font-semibold text-slate-900">
-              2. Worker Playwright (<code className="font-mono">/collectors/playwright-worker/</code>)
-            </p>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Sessão persistente (<code className="font-mono">launchPersistentContext</code>) com
-              captura passiva via <code className="font-mono">page.on('response')</code>: Job
-              determinístico de Reposts/Perfis (1–2x/dia) + Job oportunista em{' '}
-              <code className="font-mono">/reels/</code> (3–5 min, pausas de 4–15s) e paragem
-              imediata em checkpoints.
-            </p>
-          </div>
-
-          <div className="p-3 rounded-lg bg-teal-50/70 border border-teal-200 text-xs text-teal-900 flex items-start gap-2.5">
-            <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" aria-hidden="true" />
-            <span>
-              <strong>Ponderação Analítica:</strong> Republicações (Reposts) e Comentários recebem
-              peso determinístico superior (2.9× a 4.2×) face a Gostos isolados (1.0×) no cálculo
-              de pensamentos e planos a 30–90 dias.
-            </span>
-          </div>
-        </div>
+        </section>
       </div>
 
-      {/* DevTools Raw JSON Test & Debug Area */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col gap-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+      {/* Interactive Account-Scraper & GraphQL Payload Normalizer Console */}
+      <section className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-6 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-white/[0.07] pb-3">
           <div>
-            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-              <Code2 className="w-4 h-4 text-indigo-600" aria-hidden="true" />
-              Consola de Teste & Debug do Normalizador (DevTools JSON)
-            </h2>
-            <p className="text-xs text-slate-500 mt-1">
-              Cole aqui qualquer resposta JSON bruta capturada na aba Network do DevTools (
-              <code className="font-mono">/graphql/query</code> ou{' '}
-              <code className="font-mono">/api/v1/</code>) para testar o{' '}
-              <code className="font-mono">instagramNormalizer</code> e{' '}
-              <code className="font-mono">instagramParserConfig</code> e ingerir os eventos
-              extraídos imediatamente.
-            </p>
+            <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-amber-400">
+              CONSOLA DE INGESTÃO MINUCIOSA · INSTAGRAM-ACCOUNT-SCRAPER &amp; GRAPHQL
+            </div>
+            <h3 className="text-base font-bold text-slate-100">
+              Motor de Parsing &amp; Teste de Dossiers JSON (Perfis + Reels + Comentários + Filtro Anti-Stories)
+            </h3>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             <select
-              aria-label="Fonte simulada do coletor"
-              value={debugSource}
-              onChange={(e) => setDebugSource(e.target.value as CollectorSource)}
-              className="h-9 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900"
+              aria-label="Origem do payload"
+              value={selectedSource}
+              onChange={(e) =>
+                setSelectedSource(
+                  e.target.value as 'account_scraper' | 'extension' | 'playwright'
+                )
+              }
+              className="bg-[#090B10] border border-white/[0.1] rounded-lg px-3 py-1.5 text-xs text-slate-200 font-mono-tabular"
             >
-              <option value="extension">Fonte: Chrome Extension</option>
-              <option value="playwright">Fonte: Playwright Worker</option>
+              <option value="account_scraper">Fonte: instagram-account-scraper</option>
+              <option value="extension">Fonte: Extensão Chrome MV3</option>
+              <option value="playwright">Fonte: Worker Playwright</option>
             </select>
 
             <button
               type="button"
-              onClick={handleLoadSamplePayload}
-              className="h-9 px-3 inline-flex items-center gap-1.5 text-xs font-medium border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-50 transition-fast"
+              onClick={() => setRawJsonInput(ACCOUNT_SCRAPER_SAMPLE_PAYLOAD)}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 border border-white/[0.1] cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Database className="w-3.5 h-3.5" aria-hidden="true" />
-              Carregar JSON GraphQL de Exemplo
+              Carregar Dataset Account-Scraper
             </button>
 
             <button
               type="button"
-              disabled={isTestingIngest}
-              onClick={() => void handleTestAndIngestJson()}
-              className="h-9 px-4 inline-flex items-center gap-1.5 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50 transition-fast"
+              disabled={isIngesting}
+              onClick={handleRunNormalizer}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
             >
-              <Play className="w-3.5 h-3.5" aria-hidden="true" />
-              {isTestingIngest ? 'A processar JSON...' : 'Testar Parser & Ingerir Eventos'}
+              {isIngesting ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Play className="w-3.5 h-3.5" />
+              )}
+              {isIngesting
+                ? 'A Processar Dossiers...'
+                : 'Ingerir Dossiers & Sinais no Motor'}
             </button>
           </div>
         </div>
 
         <textarea
-          aria-label="JSON capturado no DevTools para teste do parser"
-          rows={7}
-          value={debugJsonInput}
-          onChange={(e) => setDebugJsonInput(e.target.value)}
-          placeholder='Cole aqui o JSON bruto de /graphql/query ou /api/v1/clips/ (ex.: {"data": {"xdt_api__v1__clips__home__connection_v2": ...}})...'
-          className="w-full p-3 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+          rows={11}
+          value={rawJsonInput}
+          onChange={(e) => setRawJsonInput(e.target.value)}
+          spellCheck={false}
+          aria-label="Payload JSON do Instagram ou instagram-account-scraper"
+          className="w-full bg-[#090B10] border border-white/[0.1] rounded-lg p-3.5 text-xs font-mono-tabular text-slate-200 focus:outline-none focus:border-amber-500/60 leading-relaxed"
         />
 
-        {debugError && (
-          <p
-            role="alert"
-            className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3.5 py-2.5"
+        {ingestFeedback && (
+          <div
+            className={`p-3.5 rounded-lg border text-xs font-medium ${
+              ingestFeedback.type === 'success'
+                ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200'
+                : 'bg-rose-950/40 border-rose-500/40 text-rose-200'
+            }`}
           >
-            {debugError}
-          </p>
-        )}
-
-        {debugSuccess && (
-          <p
-            data-testid="debug-parser-success"
-            className="text-xs text-teal-800 bg-teal-50 border border-teal-200 rounded-lg px-3.5 py-2.5"
-          >
-            {debugSuccess}
-          </p>
-        )}
-
-        {/* Extracted Structured Events Table */}
-        {debugEvents.length > 0 && (
-          <div className="border border-slate-200 rounded-lg overflow-hidden mt-1">
-            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-slate-900">
-                Eventos Estruturados Extraídos ({debugEvents.length})
-              </span>
-              <span className="font-mono text-slate-500">
-                Duplicados ignorados: {debugDuplicatesSkipped} · Filtrados por regra de âmbito:{' '}
-                {debugStoriesDiscarded}
-              </span>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50/60 text-[11px] text-slate-500">
-                    <th className="py-2.5 px-3">Amigo</th>
-                    <th className="py-2.5 px-3">Tipo</th>
-                    <th className="py-2.5 px-3">Media</th>
-                    <th className="py-2.5 px-3">Legenda / Comentário / Áudio</th>
-                    <th className="py-2.5 px-3">Criador</th>
-                    <th className="py-2.5 px-3">Fonte</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {debugEvents.map((evt) => (
-                    <tr key={evt.id} className="hover:bg-slate-50/80">
-                      <td className="py-2.5 px-3 font-mono font-semibold text-slate-900 whitespace-nowrap">
-                        @{evt.friendUsername}
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold ${
-                            evt.interactionType === 'repost'
-                              ? 'bg-indigo-50 text-indigo-700'
-                              : evt.interactionType === 'comment'
-                                ? 'bg-teal-50 text-teal-800'
-                                : 'bg-slate-100 text-slate-700'
-                          }`}
-                        >
-                          {evt.interactionType.toUpperCase()}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 font-mono text-slate-600 whitespace-nowrap">
-                        {evt.mediaType.toUpperCase()} · {evt.mediaId}
-                      </td>
-                      <td className="py-2.5 px-3 max-w-md">
-                        <p className="text-slate-900 truncate">{evt.caption}</p>
-                        {evt.commentText && (
-                          <p className="text-teal-700 font-medium truncate mt-0.5">
-                            Comentário/Nota: "{evt.commentText}"
-                          </p>
-                        )}
-                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 mt-0.5">
-                          {evt.audioTitle && <span>Áudio: {evt.audioTitle}</span>}
-                          {evt.hashtags.length > 0 && <span>{evt.hashtags.join(' ')}</span>}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 font-mono text-slate-600 whitespace-nowrap">
-                        @{evt.creatorUsername}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono text-slate-500 whitespace-nowrap">
-                        {evt.source}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            {ingestFeedback.text}
           </div>
         )}
+      </section>
+
+      {/* Collector Deployment & PM2 Linux Reference */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-4 space-y-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-amber-400">
+            <Code2 className="w-4 h-4" />
+            1. Extensão Chrome MV3 Passiva
+          </div>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            Localizada em{' '}
+            <code className="text-slate-200 font-mono-tabular">
+              /collectors/chrome-extension/
+            </code>
+            . Interceta no Main World respostas JSON de{' '}
+            <code className="text-slate-200 font-mono-tabular">/graphql/query</code>,{' '}
+            <code className="text-slate-200 font-mono-tabular">web_profile_info</code> e{' '}
+            <code className="text-slate-200 font-mono-tabular">/api/v1/</code> enquanto
+            navega em instagram.com.
+          </p>
+        </div>
+
+        <div className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-4 space-y-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-indigo-400">
+            <Terminal className="w-4 h-4" />
+            2. Worker Playwright &amp; PM2 Linux
+          </div>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            Localizado em{' '}
+            <code className="text-slate-200 font-mono-tabular">
+              /collectors/playwright-worker/
+            </code>{' '}
+            e gerido por{' '}
+            <code className="text-slate-200 font-mono-tabular">
+              ecosystem.config.cjs
+            </code>
+            . Visita os perfis alvo, recolhe o separador de Reels e Republicações com
+            jitter humano.
+          </p>
+        </div>
+
+        <div className="bg-[#0E121A] border border-white/[0.08] rounded-xl p-4 space-y-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-emerald-400">
+            <ShieldAlert className="w-4 h-4" />
+            3. Exclusão Estrita de Stories
+          </div>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            Configurada centralmente em{' '}
+            <code className="text-slate-200 font-mono-tabular">
+              instagramParserConfig.ts
+            </code>
+            . Qualquer payload ou nó de{' '}
+            <code className="text-slate-200 font-mono-tabular">reels_tray</code>,{' '}
+            <code className="text-slate-200 font-mono-tabular">reels_media</code> ou{' '}
+            <code className="text-slate-200 font-mono-tabular">story</code> é descartado à
+            entrada.
+          </p>
+        </div>
       </div>
     </div>
   );
-}
+};

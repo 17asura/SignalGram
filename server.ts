@@ -7,6 +7,7 @@ import { GoogleGenAI, Type } from '@google/genai';
 import type { FriendProfile, ReelInteraction, TargetFriendConfig } from './src/types/analytics.ts';
 import {
   convertNormalizedEventsToInteractions,
+  mergeFriendProfiles,
   normalizeInstagramPayload,
   type CollectorSource,
   type NormalizedInstagramEvent,
@@ -700,7 +701,8 @@ async function startServer() {
       if (storedInteractions.length > 1000) storedInteractions.length = 1000;
     }
     for (const f of normResult.friendsDiscovered) {
-      storedFriendsMap.set(f.id, f);
+      const prevFriend = storedFriendsMap.get(f.id);
+      storedFriendsMap.set(f.id, prevFriend ? mergeFriendProfiles(prevFriend, f) : f);
       // Auto-register discovered friend in targetFriends if not already present
       const cleanUname = f.handle.replace(/^@+/, '').toLowerCase();
       if (cleanUname && !targetFriends.some((t) => t.username === cleanUname)) {
@@ -742,7 +744,170 @@ async function startServer() {
       duplicatesSkippedCount: normResult.duplicatesSkippedCount,
       events: normResult.events,
       interactions: newInteractions,
-      friendsDiscovered: normResult.friendsDiscovered,
+      friendsDiscovered: Array.from(storedFriendsMap.values()),
+      counts,
+      lastSyncAt,
+      lastSource,
+    });
+  });
+
+  // ============================================================================
+  // 1B. On-Demand Account Scraper (`data-scrape/instagram-account-scraper` style)
+  //     Queries web_profile_info + user feed + clips (strictly excluding Stories)
+  // ============================================================================
+  app.post('/api/scraper/account', async (req, res) => {
+    setCollectorCorsHeaders(req, res);
+    if (!verifyIngestTokenOrSameOrigin(req)) {
+      res.status(401).json({
+        ok: false,
+        error: 'UNAUTHORIZED',
+        message: 'Pedido não autorizado para o scraper de conta.',
+      });
+      return;
+    }
+
+    const body = req.body as { username?: unknown; usernames?: unknown };
+    const rawList: string[] = [];
+    if (typeof body?.username === 'string' && body.username.trim()) {
+      rawList.push(body.username.trim());
+    }
+    if (Array.isArray(body?.usernames)) {
+      for (const u of body.usernames) {
+        if (typeof u === 'string' && u.trim()) rawList.push(u.trim());
+      }
+    }
+
+    const cleanUsernames = Array.from(
+      new Set(
+        rawList
+          .map((u) => u.replace(/^@+/, '').trim().toLowerCase())
+          .filter((u) => /^[a-z0-9._]{2,30}$/i.test(u))
+      )
+    ).slice(0, 5);
+
+    if (cleanUsernames.length === 0) {
+      res.status(400).json({
+        ok: false,
+        error: 'INVALID_USERNAME',
+        message: 'Indique pelo menos um @username válido do Instagram para inspeção minuciosa.',
+      });
+      return;
+    }
+
+    const cookies = parseCookies(req);
+    const webSession = verifySignedPayload<InstagramBrowserSessionPayload>(
+      cookies[WEB_SESSION_COOKIE_NAME]
+    );
+    const activeSession = webSession ?? {
+      sessionId: '',
+      csrfToken: 'signalgramcsrf',
+    };
+
+    const scrapedPayloads: unknown[] = [];
+    const unreachableAccounts: string[] = [];
+
+    for (const uname of cleanUsernames) {
+      const profileJson = await tryFetchIgJson(
+        `/api/v1/users/web_profile_info/?username=${encodeURIComponent(uname)}`,
+        activeSession
+      );
+      const feedJson = await tryFetchIgJson(
+        `/api/v1/feed/user/${encodeURIComponent(uname)}/username/?count=12`,
+        activeSession
+      );
+
+      if (!profileJson && !feedJson) {
+        unreachableAccounts.push(uname);
+        continue;
+      }
+
+      if (profileJson) {
+        scrapedPayloads.push({
+          source: 'account_scraper',
+          targetFriendUsername: uname,
+          url: `/api/v1/users/web_profile_info/?username=${uname}`,
+          payload: profileJson,
+        });
+      }
+      if (feedJson) {
+        scrapedPayloads.push({
+          source: 'account_scraper',
+          targetFriendUsername: uname,
+          url: `/api/v1/feed/user/${uname}/username/`,
+          payload: feedJson,
+        });
+      }
+    }
+
+    if (scrapedPayloads.length === 0) {
+      res.status(422).json({
+        ok: false,
+        error: 'SCRAPER_SESSION_REQUIRED',
+        unreachableAccounts,
+        message:
+          'O Instagram bloqueou o acesso anónimo a partir do IP do servidor para @' +
+          cleanUsernames.join(', @') +
+          '. Ligue a sua sessão do browser no botão "Sessão Instagram" ou execute o dataset no motor "Scraper Minucioso JSON" abaixo.',
+      });
+      return;
+    }
+
+    const normResult = normalizeInstagramPayload(scrapedPayloads, {
+      source: 'account_scraper',
+      existingDedupeKeys: seenEventDedupeKeys,
+    });
+
+    storiesDiscardedTotal += normResult.storiesDiscardedCount;
+    duplicatesSkippedTotal += normResult.duplicatesSkippedCount;
+    const newInteractions = convertNormalizedEventsToInteractions(normResult.events);
+
+    if (normResult.events.length > 0) {
+      storedEvents.unshift(...normResult.events);
+      if (storedEvents.length > 1000) storedEvents.length = 1000;
+    }
+    if (newInteractions.length > 0) {
+      storedInteractions.unshift(...newInteractions);
+      if (storedInteractions.length > 1000) storedInteractions.length = 1000;
+    }
+    for (const f of normResult.friendsDiscovered) {
+      const prev = storedFriendsMap.get(f.id);
+      storedFriendsMap.set(f.id, prev ? mergeFriendProfiles(prev, f) : f);
+      const cleanUname = f.handle.replace(/^@+/, '').toLowerCase();
+      if (cleanUname && !targetFriends.some((t) => t.username === cleanUname)) {
+        targetFriends.push({
+          username: cleanUname,
+          displayName: f.name,
+          priority: 'high',
+          enabled: true,
+          addedAt: new Date().toISOString(),
+          lastCheckedAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    lastSyncAt = new Date().toISOString();
+    lastSource = 'account_scraper';
+    persistServerState();
+
+    const counts = {
+      repost: storedEvents.filter((e) => e.interactionType === 'repost').length,
+      like: storedEvents.filter((e) => e.interactionType === 'like').length,
+      comment: storedEvents.filter((e) => e.interactionType === 'comment').length,
+      total: storedEvents.length,
+      storiesDiscarded: storiesDiscardedTotal,
+      duplicatesSkipped: duplicatesSkippedTotal,
+    };
+
+    res.json({
+      ok: true,
+      scrapedUsernames: cleanUsernames,
+      unreachableAccounts,
+      extractedCount: normResult.events.length,
+      storiesDiscardedCount: normResult.storiesDiscardedCount,
+      duplicatesSkippedCount: normResult.duplicatesSkippedCount,
+      events: normResult.events,
+      interactions: newInteractions,
+      friendsDiscovered: Array.from(storedFriendsMap.values()),
       counts,
       lastSyncAt,
       lastSource,
