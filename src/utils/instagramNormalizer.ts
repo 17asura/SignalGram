@@ -1349,7 +1349,24 @@ export function normalizeInstagramPayload(
     }
   };
 
-  // 3. Processar `friend_feeds` (array de `{ friend, items, reposts, profile }`)
+  // 3.A Processar `following_users` (lista de amigos seguidos extraída pelo Conector Direto)
+  if (Array.isArray(payloadObj.following_users)) {
+    for (const u of payloadObj.following_users as Array<Record<string, unknown>>) {
+      if (!u || typeof u !== 'object') continue;
+      const uname = typeof u.username === 'string' ? u.username.trim() : '';
+      if (!uname) continue;
+      const dossier = extractAccountDossierFromObject(u, config);
+      registerFriendProfile(
+        uname,
+        typeof u.full_name === 'string' ? u.full_name : undefined,
+        typeof u.profile_pic_url === 'string' ? u.profile_pic_url : undefined,
+        dossier?.businessCategoryName || 'Amigo Seguido no Instagram',
+        dossier
+      );
+    }
+  }
+
+  // 3.B Processar `friend_feeds` (array de `{ friend, items, clips, reposts, profile }`)
   if (Array.isArray(payloadObj.friend_feeds)) {
     for (const bundle of payloadObj.friend_feeds as Array<Record<string, unknown>>) {
       if (!bundle || typeof bundle !== 'object') continue;
@@ -1373,6 +1390,20 @@ export function normalizeInstagramPayload(
           fullName: prof.name,
           avatarUrl: prof.avatarUrl,
         };
+
+        // Processar também edges GraphQL caso venham dentro de `fr` (`web_profile_info`)
+        const timelineEdges = getByPath(fr, 'edge_owner_to_timeline_media.edges');
+        if (Array.isArray(timelineEdges)) {
+          for (const edge of timelineEdges) {
+            processMediaNode(edge, contextFriend, false);
+          }
+        }
+        const felixEdges = getByPath(fr, 'edge_felix_video_timeline.edges');
+        if (Array.isArray(felixEdges)) {
+          for (const edge of felixEdges) {
+            processMediaNode(edge, contextFriend, false);
+          }
+        }
       }
       const items = Array.isArray(bundle.items) ? bundle.items : [];
       for (const item of items) {
@@ -1387,6 +1418,160 @@ export function normalizeInstagramPayload(
         processMediaNode(rep, contextFriend, true);
       }
     }
+  }
+
+  const targetContext = envelopeTargetFriend
+    ? { username: envelopeTargetFriend }
+    : rootProfileFriend;
+
+  // 3.C Processar `liked_items` e `saved_items` da sessão autenticada
+  if (Array.isArray(payloadObj.liked_items)) {
+    for (const item of payloadObj.liked_items) {
+      processMediaNode(item, targetContext, false);
+    }
+  }
+  if (Array.isArray(payloadObj.saved_items)) {
+    for (const item of payloadObj.saved_items) {
+      processMediaNode(item, targetContext, true);
+    }
+  }
+
+  // 3.D Processar `inbox` (`direct_v2/inbox` — Reels e publicações partilhadas em DMs)
+  const inboxObj =
+    payloadObj.inbox && typeof payloadObj.inbox === 'object'
+      ? (payloadObj.inbox as Record<string, unknown>)
+      : Array.isArray(payloadObj.threads)
+        ? payloadObj
+        : null;
+  if (inboxObj && Array.isArray(inboxObj.threads)) {
+    for (const thread of inboxObj.threads as Array<Record<string, unknown>>) {
+      if (!thread || typeof thread !== 'object') continue;
+      const users = Array.isArray(thread.users)
+        ? (thread.users as Array<Record<string, unknown>>)
+        : [];
+      const userByPk = new Map<
+        string,
+        { username: string; fullName?: string; avatarUrl?: string }
+      >();
+      for (const u of users) {
+        if (!u || typeof u !== 'object') continue;
+        const pk = String(u.pk ?? u.id ?? u.pk_id ?? '');
+        const uname = typeof u.username === 'string' ? u.username.trim() : '';
+        if (!uname) continue;
+        const fname = typeof u.full_name === 'string' ? u.full_name.trim() : uname;
+        const pic = typeof u.profile_pic_url === 'string' ? u.profile_pic_url : undefined;
+        const dossier = extractAccountDossierFromObject(u, config);
+        registerFriendProfile(uname, fname, pic, 'Amigo em DM Instagram', dossier);
+        if (pk) {
+          userByPk.set(pk, { username: uname, fullName: fname, avatarUrl: pic });
+        }
+      }
+      const defaultThreadFriend = Array.from(userByPk.values())[0];
+      if (!defaultThreadFriend) continue;
+
+      const tItems = Array.isArray(thread.items)
+        ? (thread.items as Array<Record<string, unknown>>)
+        : [];
+      tItems.forEach((item, idx) => {
+        if (!item || typeof item !== 'object') return;
+        const senderPk = String(item.user_id ?? '');
+        const friend = userByPk.get(senderPk) ?? defaultThreadFriend;
+        const clipNode =
+          item.clip && typeof item.clip === 'object'
+            ? ((item.clip as Record<string, unknown>).clip as Record<string, unknown>) ??
+              (item.clip as Record<string, unknown>)
+            : null;
+        const mediaShare =
+          item.media_share && typeof item.media_share === 'object'
+            ? (item.media_share as Record<string, unknown>)
+            : null;
+        const reelShare =
+          item.reel_share && typeof item.reel_share === 'object'
+            ? ((item.reel_share as Record<string, unknown>).media as Record<string, unknown>) ??
+              (item.reel_share as Record<string, unknown>)
+            : null;
+        const xmaArr = Array.isArray(item.xma_media_share)
+          ? (item.xma_media_share as Array<Record<string, unknown>>)
+          : Array.isArray(item.xma_reel_share)
+            ? (item.xma_reel_share as Array<Record<string, unknown>>)
+            : [];
+        const xmaNode =
+          xmaArr[0] ??
+          (item.xma_media_share && typeof item.xma_media_share === 'object'
+            ? (item.xma_media_share as Record<string, unknown>)
+            : null);
+
+        const sharedMedia = clipNode ?? mediaShare ?? reelShare ?? xmaNode;
+        const textMsg = typeof item.text === 'string' ? item.text.trim() : '';
+
+        if (sharedMedia) {
+          processMediaNode(sharedMedia, friend, true);
+        } else if (textMsg.length >= 4) {
+          const itemId = String(item.item_id ?? `dm_msg_${friend.username}_${idx}`);
+          pushNormalizedEvent({
+            friendUsername: friend.username,
+            friendFullName: friend.fullName,
+            friendAvatarUrl: friend.avatarUrl,
+            interactionType:
+              textMsg.includes('/reel/') || textMsg.includes('/p/') ? 'repost' : 'comment',
+            commentText: textMsg,
+            mediaId: itemId,
+            mediaType: 'reel',
+            caption: textMsg,
+            creatorUsername: friend.username,
+            mediaUrl: `https://www.instagram.com/${friend.username}/`,
+            capturedAt: resolveIsoTimestamp(item.timestamp, defaultCapturedAt),
+          });
+        }
+      });
+    }
+  }
+
+  // 3.E Processar `dom_items` (sinais extraídos diretamente do DOM visível na aba do Instagram)
+  if (Array.isArray(payloadObj.dom_items)) {
+    (payloadObj.dom_items as Array<Record<string, unknown>>).forEach((domRow, dIdx) => {
+      if (!domRow || typeof domRow !== 'object') return;
+      const rawHandle = String(
+        domRow.friendHandle ?? domRow.username ?? '@amigo.instagram'
+      ).trim();
+      const title = String(domRow.reelTitle ?? domRow.caption ?? '').trim();
+      if (!title || title.length < 4) return;
+      const rawMediaId = String(domRow.reelId ?? domRow.shortcode ?? `dom_${dIdx}_${Math.abs(hashCode(title))}`);
+      const shortcodeMatch = rawMediaId.match(/\/(?:reel|reels|p)\/([A-Za-z0-9_-]+)/i);
+      const shortcode = shortcodeMatch ? shortcodeMatch[1] : undefined;
+      const resolvedDomId = shortcode ?? `${rawMediaId}_${dIdx}`;
+      const rawType = String(domRow.interactionType ?? 'like').toLowerCase();
+      const interactionType: NormalizedInteractionType =
+        rawType === 'repost' || rawType === 'dm_share'
+          ? 'repost'
+          : rawType === 'comment'
+            ? 'comment'
+            : 'like';
+
+      pushNormalizedEvent({
+        friendUsername: rawHandle,
+        friendFullName:
+          typeof domRow.friendName === 'string' ? domRow.friendName : undefined,
+        friendAvatarUrl:
+          typeof domRow.avatarUrl === 'string' ? domRow.avatarUrl : undefined,
+        interactionType,
+        commentText:
+          typeof domRow.commentText === 'string' ? domRow.commentText : undefined,
+        mediaId: resolvedDomId,
+        shortcode,
+        mediaType: rawMediaId.includes('/p/') ? 'post' : 'reel',
+        caption: title,
+        creatorUsername:
+          typeof domRow.creatorHandle === 'string' ? domRow.creatorHandle : rawHandle,
+        mediaUrl:
+          shortcode
+            ? `https://www.instagram.com/reel/${shortcode}/`
+            : rawMediaId.startsWith('http')
+              ? rawMediaId
+              : `https://www.instagram.com/`,
+        capturedAt: resolveIsoTimestamp(domRow.timestamp, defaultCapturedAt),
+      });
+    });
   }
 
   // 4. Processar se o próprio payloadObj for um único Post/Reel direto do `instagram-account-scraper`
@@ -1409,9 +1594,6 @@ export function normalizeInstagramPayload(
   }
 
   // 5. Processar coleções de media nos caminhos configurados (`items`, `feed_items`, `clips`, `latestPosts`, `latestReels`, `reposts`, GraphQL edges)
-  const targetContext = envelopeTargetFriend
-    ? { username: envelopeTargetFriend }
-    : rootProfileFriend;
 
   for (const collectionPath of config.mediaCollectionPaths) {
     const col = getByPath(payloadObj, collectionPath);

@@ -583,6 +583,133 @@ test('instagramNormalizer extracts full data-scrape/instagram-account-scraper ac
   assert.ok(inesAnalysis.executiveSummary?.includes('Kyoto, Japan'));
 });
 
+test('Live Browser Connector script is rejected if accidentally pasted, while 24-dossier / 20-signal bundle loads all 24 dossiers and all 20 signals', async () => {
+  const { getInstagramWebExtractorScript } = await import('./instagramParser');
+
+  // 1. Pasting the JS connector script itself must NOT be parsed as a 1-row CSV
+  const accidentalScriptPaste = parseInstagramDataInput(getInstagramWebExtractorScript());
+  assert.equal(accidentalScriptPaste.ok, false);
+
+  // 2. A Live Browser Connector bundle with 24 following_users, GraphQL edge_owner_to_timeline_media nodes, and DOM items loads all 24 dossiers and 20 signals
+  const followingUsers = Array.from({ length: 24 }, (_, idx) => ({
+    pk: String(1000 + idx),
+    username: `friend.account.${idx + 1}`,
+    full_name: `Amigo Conta ${idx + 1}`,
+    is_verified: idx % 4 === 0,
+  }));
+
+  const friendFeeds = Array.from({ length: 10 }, (_, idx) => ({
+    friend: {
+      id: String(1000 + idx),
+      username: `friend.account.${idx + 1}`,
+      full_name: `Amigo Conta ${idx + 1}`,
+      biography: 'Viagens, tecnologia IA e investimentos imobiliários #japao #ai',
+      edge_followed_by: { count: 4200 + idx * 100 },
+      edge_follow: { count: 310 },
+      edge_owner_to_timeline_media: {
+        count: 45,
+        edges: [
+          {
+            node: {
+              id: `graphql_edge_post_${idx}_a`,
+              shortcode: `SC_${idx}_A`,
+              is_video: true,
+              video_view_count: 12000 + idx * 500,
+              edge_liked_by: { count: 420 + idx * 10 },
+              edge_media_to_comment: { count: 18 + idx },
+              edge_media_to_caption: {
+                edges: [
+                  {
+                    node: {
+                      text: `Roteiro de viagem para Quioto e arquitetura japonesa #japao #quioto (${idx + 1}A)`,
+                    },
+                  },
+                ],
+              },
+            },
+          },
+          {
+            node: {
+              id: `graphql_edge_post_${idx}_b`,
+              shortcode: `SC_${idx}_B`,
+              is_video: true,
+              video_view_count: 8500 + idx * 300,
+              edge_liked_by: { count: 290 + idx * 5 },
+              edge_media_to_comment: { count: 11 + idx },
+              edge_media_to_caption: {
+                edges: [
+                  {
+                    node: {
+                      text: `Lançamento do novo agente SaaS com LLM e automação B2B #ai #saas (${idx + 1}B)`,
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      },
+    },
+    items: [
+      {
+        node: {
+          id: `graphql_edge_post_${idx}_a`,
+          shortcode: `SC_${idx}_A`,
+          is_video: true,
+          video_view_count: 12000 + idx * 500,
+          edge_liked_by: { count: 420 + idx * 10 },
+          edge_media_to_comment: { count: 18 + idx },
+          edge_media_to_caption: {
+            edges: [
+              {
+                node: {
+                  text: `Roteiro de viagem para Quioto e arquitetura japonesa #japao #quioto (${idx + 1}A)`,
+                },
+              },
+            ],
+          },
+        },
+      },
+      {
+        node: {
+          id: `graphql_edge_post_${idx}_b`,
+          shortcode: `SC_${idx}_B`,
+          is_video: true,
+          video_view_count: 8500 + idx * 300,
+          edge_liked_by: { count: 290 + idx * 5 },
+          edge_media_to_comment: { count: 11 + idx },
+          edge_media_to_caption: {
+            edges: [
+              {
+                node: {
+                  text: `Lançamento do novo agente SaaS com LLM e automação B2B #ai #saas (${idx + 1}B)`,
+                },
+              },
+            ],
+          },
+        },
+      },
+    ],
+  }));
+
+  const multiBundle = {
+    following_users: followingUsers,
+    friend_feeds: friendFeeds,
+    feed_items: [],
+    items: [],
+    inbox: null,
+    dom_items: [],
+  };
+
+  const parsedMulti = parseInstagramDataInput(JSON.stringify(multiBundle));
+  assert.equal(parsedMulti.ok, true);
+  if (parsedMulti.ok) {
+    assert.equal(parsedMulti.friendsDiscovered.length, 24);
+    assert.equal(parsedMulti.interactions.length, 20);
+    assert.ok(parsedMulti.friendsDiscovered[0].dossier?.followersCount);
+  }
+});
+
 
 
 

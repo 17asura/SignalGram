@@ -1,5 +1,11 @@
 import type { FriendProfile, InteractionType, ReelInteraction, TopicCategory } from '../types/analytics.ts';
 import { ALL_CATEGORIES, ALL_SIGNAL_TYPES } from './analyticsEngine.ts';
+import {
+  convertNormalizedEventsToInteractions,
+  extractAccountDossierFromObject,
+  mergeFriendProfiles,
+  normalizeInstagramPayload,
+} from './instagramNormalizer.ts';
 
 export type ParseResult =
   | {
@@ -406,21 +412,33 @@ export function parseInstagramWebApiPayload(
     if (!uname) continue;
     const fname = String(u.full_name ?? uname).trim();
     const pic = typeof u.profile_pic_url === 'string' ? u.profile_pic_url : undefined;
-    registerFriend(uname, fname, pic, 'Amigo no Instagram');
+    const f = registerFriend(uname, fname, pic, 'Amigo no Instagram');
+    const dossier = extractAccountDossierFromObject(u);
+    if (dossier) {
+      f.dossier = dossier;
+    }
   }
 
-  // Helper to ingest a single media/Reel object (from feed or friend_feeds — strictly excluding Stories)
+  // Helper to ingest a single media/Reel object (from feed, web_profile_info or friend_feeds — strictly excluding Stories)
   const ingestMediaNode = (
     rawEntry: Record<string, unknown>,
     fIdx: number,
     explicitFriend?: FriendProfile
   ) => {
-    const media =
+    const unwrapped =
       rawEntry?.media_or_ad && typeof rawEntry.media_or_ad === 'object'
         ? (rawEntry.media_or_ad as Record<string, unknown>)
         : rawEntry?.media && typeof rawEntry.media === 'object'
           ? (rawEntry.media as Record<string, unknown>)
-          : rawEntry;
+          : rawEntry?.clip && typeof rawEntry.clip === 'object'
+            ? (rawEntry.clip as Record<string, unknown>)
+            : rawEntry?.node && typeof rawEntry.node === 'object'
+              ? (rawEntry.node as Record<string, unknown>)
+              : rawEntry;
+    const media =
+      unwrapped?.media && typeof unwrapped.media === 'object'
+        ? (unwrapped.media as Record<string, unknown>)
+        : unwrapped;
     if (!media || typeof media !== 'object') return;
 
     // Exclusão estrita de objetos de Stories
@@ -441,8 +459,25 @@ export function parseInstagramWebApiPayload(
       media.caption && typeof media.caption === 'object'
         ? (media.caption as Record<string, unknown>)
         : null;
+    const edgeCaptionEdges =
+      media.edge_media_to_caption &&
+      typeof media.edge_media_to_caption === 'object' &&
+      Array.isArray((media.edge_media_to_caption as Record<string, unknown>).edges)
+        ? ((media.edge_media_to_caption as Record<string, unknown>).edges as Array<
+            Record<string, unknown>
+          >)
+        : [];
+    const edgeCaptionNode =
+      edgeCaptionEdges[0]?.node && typeof edgeCaptionEdges[0].node === 'object'
+        ? (edgeCaptionEdges[0].node as Record<string, unknown>)
+        : null;
+
     const title = String(
-      captionObj?.text ?? media.caption ?? media.title ?? 'Reel no Feed do Instagram'
+      captionObj?.text ??
+        edgeCaptionNode?.text ??
+        (typeof media.caption === 'string' ? media.caption : undefined) ??
+        media.title ??
+        'Reel no Feed do Instagram'
     )
       .replace(/\s+/g, ' ')
       .slice(0, 140);
@@ -453,9 +488,13 @@ export function parseInstagramWebApiPayload(
           ? (media.owner as Record<string, unknown>)
           : null;
     const ownerUsername = typeof ownerObj?.username === 'string' ? ownerObj.username.trim() : '';
-    const creatorHandle = ownerUsername ? `@${ownerUsername}` : '@instagram';
+    const creatorHandle = ownerUsername
+      ? `@${ownerUsername}`
+      : explicitFriend?.handle ?? '@instagram';
 
-    const rawTakenAt = Number(media.taken_at ?? media.device_timestamp ?? 0);
+    const rawTakenAt = Number(
+      media.taken_at ?? media.taken_at_timestamp ?? media.device_timestamp ?? 0
+    );
     const mediaTimestamp =
       Number.isFinite(rawTakenAt) && rawTakenAt > 0
         ? new Date(rawTakenAt > 1e11 ? rawTakenAt : rawTakenAt * 1000).toISOString()
@@ -476,13 +515,17 @@ export function parseInstagramWebApiPayload(
           )
         : null);
 
-    if (authorFriend && (captionObj?.text || media.code || media.id || media.pk)) {
+    const mediaCode = media.code ?? media.shortcode ?? media.shortCode;
+    const mediaIdentifier = mediaCode ?? media.id ?? media.pk;
+
+    if (authorFriend && (captionObj?.text || edgeCaptionNode?.text || mediaIdentifier)) {
       interactions.push({
-        id: `ig_post_${media.id ?? media.pk ?? media.code ?? fIdx}_${authorFriend.id}`,
+        id: `ig_post_${mediaIdentifier ?? fIdx}_${authorFriend.id}`,
         friendId: authorFriend.id,
         friendHandle: authorFriend.handle,
         friendName: authorFriend.name,
-        reelId: String(media.code ?? media.id ?? media.pk ?? `reel_friend_${fIdx}`),
+        reelId: String(mediaIdentifier ?? `reel_friend_${fIdx}`),
+        shortcode: typeof mediaCode === 'string' ? mediaCode : undefined,
         reelTitle: title,
         creatorHandle,
         category: inferCategory(title),
@@ -518,11 +561,12 @@ export function parseInstagramWebApiPayload(
       const pic = typeof liker.profile_pic_url === 'string' ? liker.profile_pic_url : undefined;
       const friend = registerFriend(uname, fname, pic, 'Gostou de Reel');
       interactions.push({
-        id: `ig_like_${media.id ?? media.pk ?? fIdx}_${friend.id}_${lIdx}`,
+        id: `ig_like_${mediaIdentifier ?? fIdx}_${friend.id}_${lIdx}`,
         friendId: friend.id,
         friendHandle: friend.handle,
         friendName: friend.name,
-        reelId: String(media.code ?? media.id ?? media.pk ?? `reel_feed_${fIdx}`),
+        reelId: String(mediaIdentifier ?? `reel_feed_${fIdx}`),
+        shortcode: typeof mediaCode === 'string' ? mediaCode : undefined,
         reelTitle: title,
         creatorHandle,
         category: inferCategory(title),
@@ -558,7 +602,8 @@ export function parseInstagramWebApiPayload(
         friendId: friend.id,
         friendHandle: friend.handle,
         friendName: friend.name,
-        reelId: String(media.code ?? media.id ?? media.pk ?? `reel_feed_${fIdx}`),
+        reelId: String(mediaIdentifier ?? `reel_feed_${fIdx}`),
+        shortcode: typeof mediaCode === 'string' ? mediaCode : undefined,
         reelTitle: title,
         creatorHandle,
         category: inferCategory(`${title} ${cText}`),
@@ -585,6 +630,10 @@ export function parseInstagramWebApiPayload(
           typeof fr.profile_pic_url === 'string' ? fr.profile_pic_url : undefined,
           'Amigo Seguido no Instagram'
         );
+        const dossier = extractAccountDossierFromObject(fr);
+        if (dossier) {
+          explicitFriend.dossier = dossier;
+        }
       }
       const items = Array.isArray(bundle.items)
         ? (bundle.items as Array<Record<string, unknown>>)
@@ -599,6 +648,8 @@ export function parseInstagramWebApiPayload(
     ...(Array.isArray(obj.feed_items) ? (obj.feed_items as Array<Record<string, unknown>>) : []),
     ...(Array.isArray(obj.clips) ? (obj.clips as Array<Record<string, unknown>>) : []),
     ...(Array.isArray(obj.reposts) ? (obj.reposts as Array<Record<string, unknown>>) : []),
+    ...(Array.isArray(obj.liked_items) ? (obj.liked_items as Array<Record<string, unknown>>) : []),
+    ...(Array.isArray(obj.saved_items) ? (obj.saved_items as Array<Record<string, unknown>>) : []),
   ];
 
   feedItems.forEach((rawEntry, fIdx) => ingestMediaNode(rawEntry, fIdx));
@@ -618,7 +669,7 @@ export function parseInstagramWebApiPayload(
       );
       const sigType = normalizeInteractionType(domRow.interactionType);
       interactions.push({
-        id: `ig_dom_${dIdx}_${Date.now()}`,
+        id: `ig_dom_${dIdx}_${Math.abs(title.length * 31 + dIdx)}`,
         friendId: friend.id,
         friendHandle: friend.handle,
         friendName: friend.name,
@@ -636,8 +687,54 @@ export function parseInstagramWebApiPayload(
     });
   }
 
+  // Merge with normalizeInstagramPayload so all rich dossiers (biography, followersCount, engagementRatePct, shortcodes, playCount, locations, mentions) are preserved
+  const normalized = normalizeInstagramPayload(obj, { source: 'account_scraper' });
+  const normalizedInteractions = convertNormalizedEventsToInteractions(normalized.events);
+
+  for (const nf of normalized.friendsDiscovered) {
+    const existing = friendMap.get(nf.id);
+    if (existing) {
+      friendMap.set(nf.id, mergeFriendProfiles(existing, nf));
+    } else {
+      friendMap.set(nf.id, nf);
+    }
+  }
+
+  const seenInteractionByKey = new Map<string, number>();
+  const mergedInteractions: ReelInteraction[] = [];
+
+  for (const item of [...interactions, ...normalizedInteractions]) {
+    const typeGroup =
+      item.interactionType === 'repost' || item.interactionType === 'dm_share'
+        ? 'post_or_repost'
+        : item.interactionType;
+    const commentDiscriminator =
+      item.interactionType === 'comment' ? (item.commentText ?? '').slice(0, 24) : '';
+    const key = `${item.friendId}:${typeGroup}:${item.shortcode ?? item.reelId}:${commentDiscriminator}`;
+    const existingIdx = seenInteractionByKey.get(key);
+    if (existingIdx === undefined) {
+      seenInteractionByKey.set(key, mergedInteractions.length);
+      mergedInteractions.push(item);
+    } else {
+      const prev = mergedInteractions[existingIdx];
+      mergedInteractions[existingIdx] = {
+        ...prev,
+        shortcode: prev.shortcode ?? item.shortcode,
+        likesCount: prev.likesCount ?? item.likesCount,
+        commentsCount: prev.commentsCount ?? item.commentsCount,
+        playCount: prev.playCount ?? item.playCount,
+        locationName: prev.locationName ?? item.locationName,
+        mentions: prev.mentions?.length ? prev.mentions : item.mentions,
+        hashtags: prev.hashtags?.length ? prev.hashtags : item.hashtags,
+        audioTitle: prev.audioTitle ?? item.audioTitle,
+        audioArtist: prev.audioArtist ?? item.audioArtist,
+        mediaUrl: prev.mediaUrl ?? item.mediaUrl,
+      };
+    }
+  }
+
   return {
-    interactions,
+    interactions: mergedInteractions,
     friendsDiscovered: Array.from(friendMap.values()),
   };
 }
@@ -649,6 +746,20 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
       ok: false,
       error:
         'Nenhum dado recebido. Inicie a sincronização direta da sua sessão do Instagram no browser ou importe os seus dados reais.',
+    };
+  }
+
+  // Prevent accidentally parsing the JavaScript connector script itself if the user's clipboard still holds the script
+  if (
+    trimmed.includes('[SignalGram]') ||
+    trimmed.startsWith('(async()=>') ||
+    trimmed.startsWith('javascript:') ||
+    (trimmed.includes('document.createElement') && trimmed.includes('X-IG-App-ID'))
+  ) {
+    return {
+      ok: false,
+      error:
+        'A área de transferência ainda contém o código do Conector (e não os dados extraídos). Na aba do Instagram, após executar o comando na Console, clique no botão "📋 Copiar Dados JSON Extraídos" que aparece no banner do SignalGram no canto superior direito e volte a clicar em Importar.',
     };
   }
 
@@ -694,7 +805,14 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
       };
     }
 
-    // Format 1: Array of Reel interactions (Live Browser Connector or Custom JSON)
+    // First run the meticulous instagram-account-scraper normalizer on any JSON array or object
+    const normalizedResult = normalizeInstagramPayload(parsed, { source: 'account_scraper' });
+    const normalizedInteractions = convertNormalizedEventsToInteractions(normalizedResult.events);
+    for (const nf of normalizedResult.friendsDiscovered) {
+      friendMap.set(nf.id, nf);
+    }
+
+    // Format 1: Array of Reel interactions or Account-Scraper Profiles
     if (Array.isArray(parsed)) {
       parsed.forEach((row, index) => {
         if (!row || typeof row !== 'object') return;
@@ -709,7 +827,11 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
 
         const friend = registerFriend(
           handle,
-          typeof r.friendName === 'string' ? r.friendName : undefined
+          typeof r.friendName === 'string'
+            ? r.friendName
+            : typeof r.fullName === 'string'
+              ? r.fullName
+              : undefined
         );
         if (typeof r.avatarUrl === 'string' && /^https?:\/\//i.test(r.avatarUrl)) {
           friend.avatarUrl = r.avatarUrl;
@@ -741,10 +863,17 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
         });
       });
 
-      if (interactions.length > 0) {
+      const combinedArrayInteractions = [
+        ...normalizedInteractions,
+        ...interactions.filter(
+          (i) => !normalizedInteractions.some((ni) => ni.reelId === i.reelId && ni.friendId === i.friendId)
+        ),
+      ];
+
+      if (combinedArrayInteractions.length > 0 || friendMap.size > 0) {
         return {
           ok: true,
-          interactions,
+          interactions: combinedArrayInteractions,
           friendsDiscovered: Array.from(friendMap.values()),
           sourceFormat: 'custom_json',
         };
@@ -752,7 +881,7 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
     } else if (parsed && typeof parsed === 'object') {
       const obj = parsed as Record<string, unknown>;
 
-      // Format 1B: Raw Instagram Web Browser Session API Payload (`inbox.threads`, `friend_feeds`, `following_users`, `items`, `dom_items`)
+      // Format 1B: Raw Instagram Web Browser Session API Payload (`inbox.threads`, `friend_feeds`, `following_users`, `items`, `dom_items`, `web_profile_info`)
       const webApiParsed = parseInstagramWebApiPayload(obj);
       if (
         webApiParsed.interactions.length > 0 ||
@@ -981,6 +1110,8 @@ export function parseInstagramDataInput(rawInput: string): ParseResult {
 
   lines.forEach((line, idx) => {
     if (idx === 0 && line.toLowerCase().includes('friend_handle')) return;
+    // Never treat JavaScript or code lines as CSV
+    if (/[{};]|=>|function\s*\(|document\.|window\./.test(line)) return;
 
     const parts = line.split(',').map((p) => p.trim());
     if (parts.length >= 3 && parts[0] && parts[2] && !line.startsWith('http')) {
@@ -1087,16 +1218,32 @@ const httpsRegex = /https?:\/\/\S+/gi;
  * using the user's logged-in browser cookies (`credentials: 'include'`, `csrftoken`, `ds_user_id`)
  * to query Instagram's same-origin endpoints allowed by Instagram's Content-Security-Policy:
  *  - `/api/v1/friendships/{ds_user_id}/following/` (friends followed by the user)
+ *  - `/api/v1/users/web_profile_info/?username={friend}` (full account dossier + timeline/video edges)
  *  - `/api/v1/feed/user/{friend_pk}/` (friends' published/reposted Reels, likes, and comments)
- *  - `/api/v1/feed/timeline/` (home feed Reels, likes, and comments)
+ *  - `/api/v1/feed/timeline/`, `/api/v1/feed/liked/`, `/api/v1/feed/saved/posts/`
  *  - `https://i.instagram.com/api/v1/direct_v2/inbox/` (shared Reels in DMs)
  *  - Visible DOM elements on the current Instagram page
  * NOTE: Strictly excludes any Stories endpoints (`reels_tray`, `reels_media`, `stories`).
- * Transmits directly via `window.opener.postMessage` (bypasses `connect-src` CSP) and DevTools `copy()` / clipboard.
+ * Captures Chrome DevTools `copy` synchronously before the first `await` AND renders an interactive
+ * 1-click "📋 Copiar Dados JSON Extraídos" button in the floating banner so clipboard copy never fails
+ * even when DevTools Console holds focus.
  */
 export function getInstagramWebExtractorScript(): string {
-  return `(async()=>{try{console.clear();console.log('%c[SignalGram] A extrair Dossiers de Conta, Reels, republicações, gostos e comentários da sua sessão do Instagram...','color:#f59e0b;font-weight:bold;font-size:14px');const b=document.createElement('div');b.style.cssText='position:fixed;top:16px;right:16px;z-index:2147483647;background:#090b10;color:#f8fafc;padding:14px 20px;border-radius:10px;font-family:system-ui,sans-serif;font-size:13px;font-weight:600;box-shadow:0 16px 36px rgba(0,0,0,0.65);border:1px solid rgba(245,158,11,0.45);max-width:440px;line-height:1.45';b.textContent='SignalGram: A extrair dossiers de perfil, Reels, republicações, gostos e comentários...';document.body.appendChild(b);const csrf=(document.cookie.match(/csrftoken=([^;]+)/)||[])[1]||'';const uid=(document.cookie.match(/ds_user_id=([^;]+)/)||[])[1]||'';const H={'X-IG-App-ID':'936619743392459','X-ASBD-ID':'129477','X-IG-WWW-Claim':'0','X-Requested-With':'XMLHttpRequest','Accept':'*/*'};if(csrf)H['X-CSRFToken']=csrf;const bundle={following_users:[],friend_feeds:[],feed_items:[],items:[],inbox:null,dom_items:[]};const safeGet=async(u)=>{try{const r=await fetch(u,{headers:H,credentials:'include'});if(r.ok&&(r.headers.get('content-type')||'').includes('json'))return await r.json();}catch(e){}return null;};const [tlRes,flwRes,ibxRes]=await Promise.all([safeGet('https://www.instagram.com/api/v1/feed/timeline/'),uid?safeGet('https://www.instagram.com/api/v1/friendships/'+uid+'/following/?count=24'):Promise.resolve(null),safeGet('https://i.instagram.com/api/v1/direct_v2/inbox/?persistentBadging=true&folder=&limit=20&thread_message_limit=20')]);if(tlRes){if(Array.isArray(tlRes.feed_items))bundle.feed_items.push(...tlRes.feed_items);if(Array.isArray(tlRes.items))bundle.items.push(...tlRes.items);}if(flwRes&&Array.isArray(flwRes.users)){bundle.following_users.push(...flwRes.users);}if(ibxRes&&ibxRes.inbox){bundle.inbox=ibxRes.inbox;}const uniqFriends=[];const seenPk=new Set();bundle.following_users.forEach(u=>{const pk=String(u.pk||u.id||'');if(pk&&!seenPk.has(pk)){seenPk.add(pk);uniqFriends.push(u);}});bundle.following_users=uniqFriends;if(uniqFriends.length>0){b.textContent='SignalGram: A inspecionar dossiers completos e Reels de '+Math.min(6,uniqFriends.length)+' contas...';const fFeeds=await Promise.all(uniqFriends.slice(0,6).map(async(fr)=>{const [fd,wp]=await Promise.all([safeGet('https://www.instagram.com/api/v1/feed/user/'+fr.pk+'/?count=10'),fr.username?safeGet('https://www.instagram.com/api/v1/users/web_profile_info/?username='+encodeURIComponent(fr.username)):Promise.resolve(null)]);const profUser=wp&&wp.data&&wp.data.user?wp.data.user:fr;const edgeMedia=profUser&&profUser.edge_owner_to_timeline_media&&Array.isArray(profUser.edge_owner_to_timeline_media.edges)?profUser.edge_owner_to_timeline_media.edges:[];const items=[...(fd&&Array.isArray(fd.items)?fd.items:[]),...edgeMedia];return items.length>0||profUser?{friend:profUser,items}:null;}));fFeeds.forEach(f=>{if(f)bundle.friend_feeds.push(f);});}const seenText=new Set();document.querySelectorAll('a[href*="/reel/"],a[href*="/p/"],article,div[role="listitem"],div[role="row"],div[role="button"]').forEach((el,i)=>{const a=el.tagName==='A'?el:el.querySelector('a[href*="/reel/"],a[href*="/p/"]');const uEl=el.querySelector('a[href^="/"]:not([href*="/reel/"]):not([href*="/p/"]):not([href*="/direct/"]):not([href*="/explore/"]):not([href*="/stories/"])')||el.querySelector('span[dir="auto"]');const rawName=uEl&&uEl.textContent?uEl.textContent.trim():'';const txt=(el.innerText||'').replace(/\\s+/g,' ').trim();if(txt.length>6&&!seenText.has(txt.slice(0,60))){seenText.add(txt.slice(0,60));const h=rawName&&rawName.length>=2&&rawName.length<=32?rawName:'@amigo.instagram';bundle.dom_items.push({friendHandle:h.startsWith('@')?h:'@'+h.toLowerCase().replace(/[^a-z0-9._]/g,'.').replace(/\\.+/g,'.'),friendName:rawName||h,reelTitle:txt.slice(0,130),reelId:a?a.href:'ig_dom_'+i,interactionType:location.pathname.includes('/direct')?'dm_share':'like',watchCompletionPct:95,timestamp:new Date().toISOString()});}});const totalFound=bundle.friend_feeds.reduce((acc,f)=>acc+(f.items?f.items.length:0),0)+bundle.feed_items.length+bundle.items.length+(bundle.inbox&&Array.isArray(bundle.inbox.threads)?bundle.inbox.threads.length:0)+bundle.dom_items.length;const jsonStr=JSON.stringify(bundle);let sentToOpener=false;if(window.opener){try{window.opener.postMessage({type:'SIGNALGRAM_BROWSER_RAW_SYNC',payload:bundle},'*');sentToOpener=true;}catch(e){}}let copied=false;try{if(typeof copy==='function'){copy(jsonStr);copied=true;}}catch(e){}if(!copied){try{await navigator.clipboard.writeText(jsonStr);copied=true;}catch(e){}}b.style.background='#064e3b';b.style.borderColor='#10b981';b.textContent='SignalGram: '+uniqFriends.length+' dossiers e '+totalFound+' sinais/Reels lidos! '+(sentToOpener?'Transmitido automaticamente para o SignalGram!':'Dados copiados! Volte ao SignalGram e faça Ctrl+V.');console.log('%c[SignalGram] Concluído! Contas: '+uniqFriends.length+' | Sinais/Reels: '+totalFound,'color:#10b981;font-weight:bold;font-size:14px');setTimeout(()=>b.remove(),9000);}catch(e){console.error('[SignalGram Erro]',e);}})();`;
+  return `(()=>{const devCopy=typeof copy==='function'?copy:null;(async()=>{try{console.clear();console.log('%c[SignalGram] A extrair Dossiers de Conta, Reels, republicações, gostos e comentários da sua sessão do Instagram...','color:#f59e0b;font-weight:bold;font-size:14px');const old=document.getElementById('sg-live-banner');if(old)old.remove();const b=document.createElement('div');b.id='sg-live-banner';b.style.cssText='position:fixed;top:16px;right:16px;z-index:2147483647;background:#090b10;color:#f8fafc;padding:16px 20px;border-radius:12px;font-family:system-ui,sans-serif;font-size:13px;font-weight:600;box-shadow:0 20px 44px rgba(0,0,0,0.8);border:1px solid rgba(245,158,11,0.55);max-width:460px;line-height:1.45';const msg=document.createElement('div');msg.textContent='SignalGram: A extrair dossiers de perfil, Reels, republicações, gostos e comentários...';b.appendChild(msg);document.body.appendChild(b);const csrf=(document.cookie.match(/csrftoken=([^;]+)/)||[])[1]||'';const uid=(document.cookie.match(/ds_user_id=([^;]+)/)||[])[1]||'';const H={'X-IG-App-ID':'936619743392459','X-ASBD-ID':'129477','X-IG-WWW-Claim':'0','X-Requested-With':'XMLHttpRequest','Accept':'*/*'};if(csrf)H['X-CSRFToken']=csrf;const bundle={following_users:[],friend_feeds:[],feed_items:[],items:[],liked_items:[],saved_items:[],inbox:null,dom_items:[]};const safeGet=async(u)=>{try{const r=await fetch(u,{headers:H,credentials:'include'});if(r.ok&&(r.headers.get('content-type')||'').includes('json'))return await r.json();}catch(e){}return null;};const [tlRes,flwRes,ibxRes,likRes,savRes]=await Promise.all([safeGet('https://www.instagram.com/api/v1/feed/timeline/'),uid?safeGet('https://www.instagram.com/api/v1/friendships/'+uid+'/following/?count=30'):Promise.resolve(null),safeGet('https://i.instagram.com/api/v1/direct_v2/inbox/?persistentBadging=true&folder=&limit=20&thread_message_limit=20'),safeGet('https://www.instagram.com/api/v1/feed/liked/?count=15'),safeGet('https://www.instagram.com/api/v1/feed/saved/posts/?count=15')]);if(tlRes){if(Array.isArray(tlRes.feed_items))bundle.feed_items.push(...tlRes.feed_items);if(Array.isArray(tlRes.items))bundle.items.push(...tlRes.items);}if(flwRes&&Array.isArray(flwRes.users)){bundle.following_users.push(...flwRes.users);}if(ibxRes&&ibxRes.inbox){bundle.inbox=ibxRes.inbox;}if(likRes&&Array.isArray(likRes.items)){bundle.liked_items.push(...likRes.items);}if(savRes&&Array.isArray(savRes.items)){bundle.saved_items.push(...savRes.items.map(s=>s.media||s));}const uniqFriends=[];const seenPk=new Set();bundle.following_users.forEach(u=>{const pk=String(u.pk||u.id||u.username||'');if(pk&&!seenPk.has(pk)){seenPk.add(pk);uniqFriends.push(u);}});bundle.following_users=uniqFriends;const inspectTargetCount=Math.min(12,uniqFriends.length);if(inspectTargetCount>0){msg.textContent='SignalGram: A inspecionar dossiers completos (web_profile_info + Reels) de '+inspectTargetCount+' contas...';const fFeeds=await Promise.all(uniqFriends.slice(0,inspectTargetCount).map(async(fr)=>{const [fd,wp]=await Promise.all([fr.pk?safeGet('https://www.instagram.com/api/v1/feed/user/'+fr.pk+'/?count=12'):Promise.resolve(null),fr.username?safeGet('https://www.instagram.com/api/v1/users/web_profile_info/?username='+encodeURIComponent(fr.username)):Promise.resolve(null)]);const profUser=wp&&wp.data&&wp.data.user?{...fr,...wp.data.user}:fr;const edgeMedia=profUser&&profUser.edge_owner_to_timeline_media&&Array.isArray(profUser.edge_owner_to_timeline_media.edges)?profUser.edge_owner_to_timeline_media.edges:[];const felixMedia=profUser&&profUser.edge_felix_video_timeline&&Array.isArray(profUser.edge_felix_video_timeline.edges)?profUser.edge_felix_video_timeline.edges:[];const items=[...(fd&&Array.isArray(fd.items)?fd.items:[]),...edgeMedia,...felixMedia];return{friend:profUser,items};}));fFeeds.forEach(f=>{if(f)bundle.friend_feeds.push(f);});}const seenDom=new Set();const reservedPaths=new Set(['reel','reels','p','direct','explore','stories','accounts','Início','Pesquisa','Explorar','Reels','Mensagens','Notificações','Criar','Perfil']);document.querySelectorAll('article,a[href*="/reel/"],a[href*="/p/"],div[role="listitem"],div[role="row"]').forEach((el,i)=>{const a=el.tagName==='A'?el:el.querySelector('a[href*="/reel/"],a[href*="/p/"]');const href=a?a.getAttribute('href')||'':'';let handle='';el.querySelectorAll('a[href^="/"]').forEach(link=>{if(handle)return;const lh=(link.getAttribute('href')||'').split('?')[0].replace(/^\\/+|\\/+$/g,'');if(lh&&!lh.includes('/')&&!reservedPaths.has(lh)&&/^[a-zA-Z0-9._]{2,30}$/.test(lh)){handle='@'+lh;}});if(!handle&&uniqFriends[i%Math.max(1,uniqFriends.length)]){handle='@'+uniqFriends[i%uniqFriends.length].username;}if(!handle)handle='@amigo.instagram';const txt=((el.innerText||a?.getAttribute('aria-label')||'').replace(/\\s+/g,' ').trim());const label=txt.length>=5?txt.slice(0,150):(href?'Reel/Post capturado ('+href+')':'');const key=handle+':'+(href||label.slice(0,50));if(label.length>=5&&!seenDom.has(key)){seenDom.add(key);bundle.dom_items.push({friendHandle:handle,friendName:handle.replace(/^@/,''),reelTitle:label,reelId:href||'ig_dom_'+i,interactionType:location.pathname.includes('/direct')?'dm_share':'repost',watchCompletionPct:96,timestamp:new Date().toISOString()});}});const totalSignals=bundle.friend_feeds.reduce((acc,f)=>acc+(f.items?f.items.length:0),0)+bundle.feed_items.length+bundle.items.length+bundle.liked_items.length+bundle.saved_items.length+(bundle.inbox&&Array.isArray(bundle.inbox.threads)?bundle.inbox.threads.length:0)+bundle.dom_items.length;const totalAccounts=Math.max(uniqFriends.length,bundle.friend_feeds.length,1);const jsonStr=JSON.stringify(bundle);window.__SIGNALGRAM_LAST_DUMP__=jsonStr;let sentToOpener=false;if(window.opener){try{window.opener.postMessage({type:'SIGNALGRAM_BROWSER_RAW_SYNC',payload:bundle},'*');sentToOpener=true;}catch(e){}}const doCopy=(str)=>{let ok=false;try{if(devCopy){devCopy(str);ok=true;}}catch(e){}if(!ok){try{const ta=document.createElement('textarea');ta.value=str;ta.style.cssText='position:fixed;top:-9999px;left:-9999px';document.body.appendChild(ta);ta.focus();ta.select();ok=document.execCommand('copy');ta.remove();}catch(e){}}return ok;};let copied=doCopy(jsonStr);if(!copied){try{await navigator.clipboard.writeText(jsonStr);copied=true;}catch(e){}}b.style.background='#064e3b';b.style.borderColor='#10b981';msg.textContent='SignalGram: '+totalAccounts+' dossiers e '+totalSignals+' sinais/Reels extraídos! '+(sentToOpener?'Transmitido automaticamente para o SignalGram!':copied?'Copiado! Volte ao SignalGram e clique em Importar.':'Clique no botão abaixo para copiar os dados:');const act=document.createElement('div');act.style.cssText='margin-top:10px;display:flex;flex-direction:column;gap:8px';const btn=document.createElement('button');btn.type='button';btn.textContent=copied?'✓ Dados JSON Copiados ('+totalAccounts+' Contas / '+totalSignals+' Sinais) — Recopiar':'📋 Copiar Dados JSON Extraídos ('+totalAccounts+' Contas / '+totalSignals+' Sinais)';btn.style.cssText='background:#f59e0b;color:#090b10;border:none;border-radius:8px;padding:9px 14px;font-size:12px;font-weight:700;cursor:pointer;text-align:center';const inp=document.createElement('input');inp.type='text';inp.readOnly=true;inp.value=jsonStr;inp.style.cssText='background:#090b10;color:#fde68a;border:1px solid rgba(255,255,255,0.2);border-radius:6px;padding:6px 8px;font-family:monospace;font-size:11px;width:100%;box-sizing:border-box';inp.onclick=()=>{inp.select();document.execCommand('copy');};btn.onclick=async()=>{inp.select();let ok=document.execCommand('copy');try{await navigator.clipboard.writeText(jsonStr);ok=true;}catch(e){}if(ok){btn.style.background='#10b981';btn.style.color='#022c22';btn.textContent='✓ Copiado! Volte ao SignalGram e clique em Importar (ou Ctrl+V)';}};const closeBtn=document.createElement('button');closeBtn.type='button';closeBtn.textContent='Fechar';closeBtn.style.cssText='background:transparent;color:#a7f3d0;border:1px solid rgba(167,243,208,0.3);border-radius:6px;padding:4px 10px;font-size:11px;cursor:pointer;align-self:flex-end';closeBtn.onclick=()=>b.remove();act.appendChild(btn);act.appendChild(inp);act.appendChild(closeBtn);b.appendChild(act);console.log('%c[SignalGram] Concluído! Dossiers: '+totalAccounts+' | Sinais/Reels: '+totalSignals,'color:#10b981;font-weight:bold;font-size:14px');}catch(e){console.error('[SignalGram Erro]',e);}})();})();`;
 }
+
+/**
+ * Generates a targeted Account-Scraper script for specific @username accounts
+ * that executes directly inside the user's logged-in Instagram browser tab.
+ */
+export function getInstagramTargetAccountScraperScript(usernames: string[]): string {
+  const cleanList = usernames
+    .map((u) => u.trim().replace(/^@+/, '').toLowerCase())
+    .filter(Boolean);
+  const targetsJson = JSON.stringify(cleanList);
+  return `(()=>{const devCopy=typeof copy==='function'?copy:null;const targets=${targetsJson};(async()=>{try{console.clear();const old=document.getElementById('sg-scraper-banner');if(old)old.remove();const b=document.createElement('div');b.id='sg-scraper-banner';b.style.cssText='position:fixed;top:16px;right:16px;z-index:2147483647;background:#090b10;color:#f8fafc;padding:16px 20px;border-radius:12px;font-family:system-ui,sans-serif;font-size:13px;font-weight:600;box-shadow:0 20px 44px rgba(0,0,0,0.8);border:1px solid rgba(245,158,11,0.55);max-width:460px;line-height:1.45';const msg=document.createElement('div');msg.textContent='SignalGram Account-Scraper: A extrair dossiers minuciosos de '+targets.join(', ')+'...';b.appendChild(msg);document.body.appendChild(b);const csrf=(document.cookie.match(/csrftoken=([^;]+)/)||[])[1]||'';const H={'X-IG-App-ID':'936619743392459','X-ASBD-ID':'129477','X-IG-WWW-Claim':'0','X-Requested-With':'XMLHttpRequest','Accept':'*/*'};if(csrf)H['X-CSRFToken']=csrf;const safeGet=async(u)=>{try{const r=await fetch(u,{headers:H,credentials:'include'});if(r.ok&&(r.headers.get('content-type')||'').includes('json'))return await r.json();}catch(e){}return null;};const bundle={following_users:[],friend_feeds:[],items:[]};for(const uname of targets){const wp=await safeGet('https://www.instagram.com/api/v1/users/web_profile_info/?username='+encodeURIComponent(uname));const user=wp&&wp.data&&wp.data.user?wp.data.user:{username:uname};bundle.following_users.push(user);const pk=user.id||user.pk;const fd=pk?await safeGet('https://www.instagram.com/api/v1/feed/user/'+pk+'/?count=15'):null;const edgeMedia=user.edge_owner_to_timeline_media&&Array.isArray(user.edge_owner_to_timeline_media.edges)?user.edge_owner_to_timeline_media.edges:[];const felixMedia=user.edge_felix_video_timeline&&Array.isArray(user.edge_felix_video_timeline.edges)?user.edge_felix_video_timeline.edges:[];const items=[...(fd&&Array.isArray(fd.items)?fd.items:[]),...edgeMedia,...felixMedia];bundle.friend_feeds.push({friend:user,items});}const totalSignals=bundle.friend_feeds.reduce((acc,f)=>acc+(f.items?f.items.length:0),0);const jsonStr=JSON.stringify(bundle);if(window.opener){try{window.opener.postMessage({type:'SIGNALGRAM_BROWSER_RAW_SYNC',payload:bundle},'*');}catch(e){}}let copied=false;try{if(devCopy){devCopy(jsonStr);copied=true;}}catch(e){}if(!copied){try{await navigator.clipboard.writeText(jsonStr);copied=true;}catch(e){}}b.style.background='#064e3b';b.style.borderColor='#10b981';msg.textContent='SignalGram Scraper: '+targets.length+' dossiers e '+totalSignals+' posts/Reels extraídos!';const btn=document.createElement('button');btn.type='button';btn.textContent='📋 Copiar Dossiers JSON ('+targets.length+' Contas / '+totalSignals+' Sinais)';btn.style.cssText='margin-top:10px;width:100%;background:#f59e0b;color:#090b10;border:none;border-radius:8px;padding:9px 14px;font-size:12px;font-weight:700;cursor:pointer';btn.onclick=async()=>{try{await navigator.clipboard.writeText(jsonStr);}catch(e){}btn.style.background='#10b981';btn.textContent='✓ Copiado! Volte ao SignalGram e clique em Importar';};b.appendChild(btn);}catch(e){console.error(e);}})();})();`;
+}
+
 
 
 

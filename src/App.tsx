@@ -1169,11 +1169,17 @@ export default function App() {
         isOpen={connectModalOpen}
         onClose={() => setConnectModalOpen(false)}
         accountStatus={accountStatus}
+        collectorStatus={collectorStatus}
         onConnectBrowserSession={handleConnectBrowserSession}
         onConnectOAuth={handleConnectOAuth}
         onDisconnectAccount={handleDisconnectAccount}
         onSyncNow={fetchAccountStatus}
         onImportParsedData={handleImportParsedData}
+        onIngestPayload={handleIngestCollectorPayload}
+        onScrapeAccountOnDemand={handleScrapeAccountOnDemand}
+        scrapingUsername={scrapingUsername}
+        scraperFeedback={scraperFeedback}
+        onSaveTargets={handleSaveTargets}
         onClearAllRealData={handleClearAllRealData}
         hasRealData={friends.length > 0 || interactions.length > 0}
         oauthError={oauthError}
