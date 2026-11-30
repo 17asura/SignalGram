@@ -12,19 +12,54 @@ import {
   type NormalizedInstagramEvent,
 } from './src/utils/instagramNormalizer';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const SESSION_COOKIE_NAME = 'sinalreel_ig_session';
 const WEB_SESSION_COOKIE_NAME = 'sinalreel_ig_websession';
 const STATE_COOKIE_NAME = 'sinalreel_ig_state';
+
+const DATA_DIR = path.resolve(process.cwd(), '.data');
+const PERSISTENT_STATE_FILE = path.join(DATA_DIR, 'signalgram-state.json');
+
+interface PersistedServerState {
+  localIngestToken?: string;
+  sessionSecret?: string;
+  targetFriends?: TargetFriendConfig[];
+  storedEvents?: NormalizedInstagramEvent[];
+  storedInteractions?: ReelInteraction[];
+  storedFriends?: FriendProfile[];
+  lastSyncAt?: string | null;
+  lastSource?: CollectorSource | null;
+  storiesDiscardedTotal?: number;
+  duplicatesSkippedTotal?: number;
+}
+
+function loadPersistedServerState(): PersistedServerState {
+  try {
+    if (!fs.existsSync(PERSISTENT_STATE_FILE)) return {};
+    const raw = fs.readFileSync(PERSISTENT_STATE_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as PersistedServerState;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+const initialPersistedState = loadPersistedServerState();
+
 const SESSION_SECRET =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
     ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+    : initialPersistedState.sessionSecret && initialPersistedState.sessionSecret.length >= 32
+      ? initialPersistedState.sessionSecret
+      : crypto.randomBytes(32).toString('hex');
 
-let localIngestToken =
+const localIngestToken =
   process.env.INGEST_LOCAL_TOKEN && process.env.INGEST_LOCAL_TOKEN.trim().length >= 8
     ? process.env.INGEST_LOCAL_TOKEN.trim()
-    : `sg_local_${crypto.randomBytes(12).toString('hex')}`;
+    : initialPersistedState.localIngestToken &&
+        initialPersistedState.localIngestToken.trim().length >= 8
+      ? initialPersistedState.localIngestToken.trim()
+      : `sg_local_${crypto.randomBytes(12).toString('hex')}`;
 
 const IG_WEB_APP_ID = '936619743392459';
 const IG_MOBILE_APP_ID = '1217981644879628';
@@ -434,16 +469,60 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
 
-  // In-memory store for automated collectors (Chrome Extension + Playwright Worker)
-  const seenEventDedupeKeys = new Set<string>();
-  const storedEvents: NormalizedInstagramEvent[] = [];
-  const storedInteractions: ReelInteraction[] = [];
-  const storedFriendsMap = new Map<string, FriendProfile>();
-  let targetFriends: TargetFriendConfig[] = [];
-  let lastSyncAt: string | null = null;
-  let lastSource: CollectorSource | null = null;
-  let storiesDiscardedTotal = 0;
-  let duplicatesSkippedTotal = 0;
+  // Persistent + in-memory store for automated collectors (Chrome Extension + Playwright Worker)
+  const storedEvents: NormalizedInstagramEvent[] = Array.isArray(initialPersistedState.storedEvents)
+    ? initialPersistedState.storedEvents.slice(0, 1000)
+    : [];
+  const seenEventDedupeKeys = new Set<string>(
+    storedEvents.map((e) => e.dedupeKey).filter(Boolean)
+  );
+  const storedInteractions: ReelInteraction[] = Array.isArray(
+    initialPersistedState.storedInteractions
+  )
+    ? initialPersistedState.storedInteractions.slice(0, 1000)
+    : [];
+  const storedFriendsMap = new Map<string, FriendProfile>(
+    (Array.isArray(initialPersistedState.storedFriends)
+      ? initialPersistedState.storedFriends
+      : []
+    ).map((f) => [f.id, f])
+  );
+  let targetFriends: TargetFriendConfig[] = Array.isArray(initialPersistedState.targetFriends)
+    ? initialPersistedState.targetFriends
+    : [];
+  let lastSyncAt: string | null = initialPersistedState.lastSyncAt ?? null;
+  let lastSource: CollectorSource | null = initialPersistedState.lastSource ?? null;
+  let storiesDiscardedTotal = Number(initialPersistedState.storiesDiscardedTotal ?? 0);
+  let duplicatesSkippedTotal = Number(initialPersistedState.duplicatesSkippedTotal ?? 0);
+
+  const persistServerState = () => {
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+      const payload: PersistedServerState = {
+        localIngestToken,
+        sessionSecret: SESSION_SECRET,
+        targetFriends,
+        storedEvents: storedEvents.slice(0, 1000),
+        storedInteractions: storedInteractions.slice(0, 1000),
+        storedFriends: Array.from(storedFriendsMap.values()),
+        lastSyncAt,
+        lastSource,
+        storiesDiscardedTotal,
+        duplicatesSkippedTotal,
+      };
+      const tmpFile = `${PERSISTENT_STATE_FILE}.tmp`;
+      fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+      fs.renameSync(tmpFile, PERSISTENT_STATE_FILE);
+    } catch {
+      // Non-blocking persistence
+    }
+  };
+
+  // Ensure token and initial state are persisted on startup so local PM2 workers can read it
+  persistServerState();
 
   const setCollectorCorsHeaders = (req: Request, res: Response) => {
     const origin = req.headers.origin;
@@ -464,7 +543,13 @@ async function startServer() {
   };
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      status: 'ok',
+      pid: process.pid,
+      uptimeSeconds: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
   });
 
   // ============================================================================
@@ -530,6 +615,7 @@ async function startServer() {
       });
     }
     targetFriends = sanitized;
+    persistServerState();
     res.json({ ok: true, targets: targetFriends });
   });
 
@@ -638,6 +724,7 @@ async function startServer() {
 
     lastSyncAt = new Date().toISOString();
     lastSource = source;
+    persistServerState();
 
     const counts = {
       repost: storedEvents.filter((e) => e.interactionType === 'repost').length,
@@ -1297,9 +1384,26 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`SignalGram server listening on http://localhost:${PORT}`);
+    if (typeof process.send === 'function') {
+      process.send('ready');
+    }
   });
+
+  const gracefulShutdown = (signal: string) => {
+    console.log(`[SignalGram] Recebido ${signal}. A guardar estado e a encerrar servidor...`);
+    persistServerState();
+    httpServer.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => {
+      process.exit(0);
+    }, 4000).unref();
+  };
+
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 }
 
 startServer().catch((err) => {

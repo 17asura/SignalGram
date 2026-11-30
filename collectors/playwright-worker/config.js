@@ -2,17 +2,41 @@
  * SignalGram Autonomous Playwright Worker — Configuration & Anti-Ban Safeguards
  * REGRA ESTRITA: Proibição total de Stories (reels_tray, reels_media, /stories/).
  */
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const sharedStatePath = path.resolve(__dirname, '..', '..', '.data', 'signalgram-state.json');
+
+export function resolveIngestToken() {
+  if (process.env.INGEST_LOCAL_TOKEN && process.env.INGEST_LOCAL_TOKEN.trim()) {
+    return process.env.INGEST_LOCAL_TOKEN.trim();
+  }
+  try {
+    if (fs.existsSync(sharedStatePath)) {
+      const parsed = JSON.parse(fs.readFileSync(sharedStatePath, 'utf8'));
+      if (parsed && typeof parsed.localIngestToken === 'string') {
+        return parsed.localIngestToken.trim();
+      }
+    }
+  } catch {
+    // Ignore file read errors
+  }
+  return '';
+}
+
+const isLinuxWithoutDisplay =
+  process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
 
 export const WORKER_CONFIG = {
   /** Endpoint local do SignalGram */
   backendUrl: process.env.SIGNALGRAM_BACKEND_URL || 'http://localhost:3000',
 
-  /** Token local de autenticação (X-Ingest-Token) visível na aba "Fontes de Dados & Recolha" */
-  ingestToken: process.env.INGEST_LOCAL_TOKEN || '',
+  /** Token local de autenticação (X-Ingest-Token) lido de .env ou auto-descoberto de .data/signalgram-state.json */
+  get ingestToken() {
+    return resolveIngestToken();
+  },
 
   /** Diretório persistente do perfil Chromium com a sessão autenticada do Instagram */
   userDataDir:
@@ -21,8 +45,11 @@ export const WORKER_CONFIG = {
   /** Ficheiro local onde o worker guarda contadores diários para respeitar limites rígidos */
   dailyStateFile: path.resolve(__dirname, '.worker-daily-state.json'),
 
-  /** Modo headed por omissão (recomendado usar headed ou Xvfb em Linux para evitar deteção) */
-  headless: process.env.SIGNALGRAM_HEADLESS === 'true',
+  /** Em servidores Linux sob PM2 sem $DISPLAY (sem Xvfb), usa headless automaticamente; caso contrário respeita SIGNALGRAM_HEADLESS */
+  headless:
+    process.env.SIGNALGRAM_HEADLESS !== undefined
+      ? process.env.SIGNALGRAM_HEADLESS === 'true'
+      : isLinuxWithoutDisplay,
 
   /** Janela horária permitida (hora local 0-23) para simular atividade humana diurna */
   activeWindow: {

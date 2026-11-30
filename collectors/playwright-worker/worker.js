@@ -351,34 +351,61 @@ async function runOpportunisticReelsJob(page, dailyState, setContextFriend) {
   );
 }
 
-async function main() {
-  const args = process.argv.slice(2);
-  const isLoginMode = args.includes('--login');
-  const jobArg = args.find((a) => a.startsWith('--job='))?.split('=')[1];
+let isShuttingDown = false;
+let activeBrowserContext = null;
 
+async function handleSignal(signal) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  logInfo(`Recebido ${signal} (PM2/Linux). A fechar contexto Chromium de forma limpa...`);
+  if (activeBrowserContext) {
+    await activeBrowserContext.close().catch(() => {});
+  }
+  process.exit(0);
+}
+
+process.on('SIGINT', () => void handleSignal('SIGINT'));
+process.on('SIGTERM', () => void handleSignal('SIGTERM'));
+
+async function runSingleCollectionCycle({ isLoginMode, jobArg }) {
   const dailyState = loadDailyState();
   if (dailyState.haltedBySecurityCheckpoint && !isLoginMode) {
     logCritical(
       'O worker encontra-se suspenso devido a um checkpoint de segurança anterior hoje. ' +
         'Execute `npm run login` para validar a sessão manualmente.'
     );
-    process.exit(1);
+    return { status: 'halted_checkpoint' };
   }
 
   if (!isLoginMode && !isWithinActiveHours()) {
     logInfo(
       `Fora da janela horária configurada (${WORKER_CONFIG.activeWindow.startHour}h–${WORKER_CONFIG.activeWindow.endHour}h). A aguardar horário diurno.`
     );
-    return;
+    return { status: 'outside_hours' };
   }
 
-  logInfo(`A abrir contexto persistente Chromium em: ${WORKER_CONFIG.userDataDir}`);
+  const repostQuotaReached =
+    dailyState.repostRunsCount >= WORKER_CONFIG.dailyLimits.maxRepostRunsPerDay;
+  const reelsQuotaReached =
+    dailyState.reelsRunsCount >= WORKER_CONFIG.dailyLimits.maxReelsRunsPerDay;
+
+  if (!isLoginMode && !jobArg && repostQuotaReached && reelsQuotaReached) {
+    logInfo(
+      `Limites diários já atingidos hoje (Reposts: ${dailyState.repostRunsCount}/${WORKER_CONFIG.dailyLimits.maxRepostRunsPerDay}, Reels: ${dailyState.reelsRunsCount}/${WORKER_CONFIG.dailyLimits.maxReelsRunsPerDay}).`
+    );
+    return { status: 'daily_quota_complete' };
+  }
+
+  logInfo(
+    `A abrir contexto persistente Chromium (headless=${isLoginMode ? false : WORKER_CONFIG.headless}) em: ${WORKER_CONFIG.userDataDir}`
+  );
   const context = await chromium.launchPersistentContext(WORKER_CONFIG.userDataDir, {
     headless: isLoginMode ? false : WORKER_CONFIG.headless,
     viewport: { width: 1366, height: 840 },
     locale: 'pt-PT',
-    args: ['--disable-blink-features=AutomationControlled'],
+    args: ['--disable-blink-features=AutomationControlled', '--no-sandbox'],
   });
+  activeBrowserContext = context;
 
   let currentContextFriend;
   const page = context.pages()[0] || (await context.newPage());
@@ -393,7 +420,7 @@ async function main() {
       await page.waitForEvent('close', { timeout: 0 }).catch(() => {});
       dailyState.haltedBySecurityCheckpoint = false;
       saveDailyState(dailyState);
-      return;
+      return { status: 'login_complete' };
     }
 
     // Verificar sessão inicial em instagram.com (sem abrir Stories)
@@ -422,12 +449,55 @@ async function main() {
         currentContextFriend = u;
       });
     }
+    return { status: 'cycle_complete' };
   } catch (err) {
-    if (err.message !== 'SECURITY_CHECKPOINT_ABORT') {
-      logWarn(`Execução interrompida: ${err.message}`);
+    if (err.message === 'SECURITY_CHECKPOINT_ABORT') {
+      return { status: 'halted_checkpoint' };
     }
+    logWarn(`Execução interrompida: ${err.message}`);
+    return { status: 'error' };
   } finally {
+    activeBrowserContext = null;
     await context.close().catch(() => {});
+  }
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const isLoginMode = args.includes('--login');
+  const isDaemonMode =
+    !isLoginMode &&
+    (args.includes('--daemon') || process.env.SIGNALGRAM_DAEMON === 'true');
+  const jobArg = args.find((a) => a.startsWith('--job='))?.split('=')[1];
+
+  if (!isDaemonMode) {
+    const res = await runSingleCollectionCycle({ isLoginMode, jobArg });
+    if (res.status === 'halted_checkpoint') {
+      process.exit(1);
+    }
+    return;
+  }
+
+  logInfo(
+    'Modo Daemon PM2 ativo (--daemon). O worker irá gerir automaticamente os ciclos diários com jitter aleatório.'
+  );
+
+  while (!isShuttingDown) {
+    const res = await runSingleCollectionCycle({ isLoginMode: false, jobArg });
+    if (isShuttingDown) break;
+
+    // Pausa entre verificações no modo daemon PM2:
+    // - Se completou um ciclo ou quota diária: aguarda entre 3h30 e 5h30 com jitter
+    // - Se fora de horas ou suspenso por checkpoint: aguarda entre 45 e 75 minutos
+    const waitMs =
+      res.status === 'cycle_complete' || res.status === 'daily_quota_complete'
+        ? randomJitter(210 * 60 * 1000, 330 * 60 * 1000)
+        : randomJitter(45 * 60 * 1000, 75 * 60 * 1000);
+
+    logInfo(
+      `[Daemon PM2] Próxima verificação agendada em ${Math.round(waitMs / 60000)} minutos (estado atual: ${res.status}).`
+    );
+    await sleep(waitMs);
   }
 }
 
@@ -435,3 +505,4 @@ main().catch((err) => {
   console.error('Erro fatal no worker:', err);
   process.exit(1);
 });
+

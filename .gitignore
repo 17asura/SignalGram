@@ -4,5 +4,10 @@ dist/
 coverage/
 .DS_Store
 *.log
+logs/
+.data/
+collectors/playwright-worker/.ig-persistent-profile/
+collectors/playwright-worker/.worker-daily-state.json
 .env*
 !.env.example
+
